@@ -11,7 +11,7 @@ on:
       - ".github/workflows/build-bc5-native.yml"
   push:
     branches:
-      - "**"
+      - "main"
     tags:
       - "v*"
 
@@ -81,8 +81,8 @@ jobs:
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          for /R "%CD%\ispc" %%F in (ispc.exe) do @set "ISPC_COMPILER=%%F"
-          if not defined ISPC_COMPILER exit /b 1
+          set "ISPC_COMPILER=%CD%\ispc\ispc-v%ISPC_VERSION%-windows\bin\ispc.exe"
+          if not exist "%ISPC_COMPILER%" exit /b 1
           cmake -S native\graphicslib_bc5 -B native-build -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
             -DCMAKE_INSTALL_PREFIX="%CD%\native-install" ^
