@@ -1,0 +1,2 @@
+# Replaced by the build-bc5-native workflow when release binaries are staged.
+# A native library without a matching SHA-256 entry is deliberately rejected.

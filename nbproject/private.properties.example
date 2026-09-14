@@ -1,0 +1,7 @@
+# Copy this file to nbproject/private/private.properties and update the paths.
+# Use semicolons between classpath entries on Windows and colons on Linux.
+
+platforms.JDK_17.home=C:\\path\\to\\jdk-21
+libs.Starsector.classpath=C:\\path\\to\\Starsector\\starsector-core\\starfarer.api.jar;C:\\path\\to\\Starsector\\starsector-core\\lwjgl.jar;C:\\path\\to\\Starsector\\starsector-core\\lwjgl_util.jar;C:\\path\\to\\Starsector\\starsector-core\\json.jar;C:\\path\\to\\Starsector\\starsector-core\\log4j-1.2.9.jar
+libs.LazyLib.classpath=C:\\path\\to\\Starsector\\mods\\LazyLib\\jars\\LazyLib.jar
+libs.LunaLib.classpath=C:\\path\\to\\Starsector\\mods\\LunaLib\\jars\\LunaLib.jar

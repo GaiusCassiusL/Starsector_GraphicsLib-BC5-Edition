@@ -1,1 +1,93 @@
-# Starsector_GraphicsLib-BC5-Edition
+# GraphicsLib
+
+Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
+
+## Requirements
+
+- JDK 21
+- Apache Ant 1.10+
+- Starsector 0.98a libraries
+- LazyLib 3.0.0
+- LunaLib 2.0.5
+
+Templars is optional at runtime and is not required to compile GraphicsLib.
+
+## Build
+
+1. Copy `nbproject/private.properties.example` to `nbproject/private/private.properties`.
+2. Replace the example paths with local Starsector, LazyLib, LunaLib, and JDK paths.
+3. Run:
+
+   ```text
+   ant clean jar
+   ```
+
+The compiled library is written to `dist/Graphics.jar`. For a complete mod package, copy that JAR to `src/jars/Graphics.jar` and use `src/` as the mod root.
+
+Release CI builds the native encoder and then runs `ant clean jar package-release` on the
+configured release runner. This produces `dist/GraphicsLib-<version>-windows.zip` and
+`dist/GraphicsLib-<version>-linux.zip`. Packaging fails if either native library, its
+SHA-256 manifest entry, or the third-party license is missing. Each archive contains
+only its platform's native library, while the build verifies that every non-native
+file is byte-identical between the two archives.
+
+## BC5 compatibility boundary
+
+Files under `cache/bc5/` are private GraphicsLib cache artifacts. They do not replace
+sprites, are never passed to Starsector's texture loader, and are not candidates for
+VRAM Optimizer conversion. GraphicsLib owns their OpenGL texture IDs directly and
+does not alter Prepatcher or Fast Rendering hooks.
+
+## BC5 validation
+
+`ant phase5-test` compiles production and test sources with `--release 17` and
+runs the cache/security/persistence tests. `ant phase5-opengl-test
+-Dstarsector.native.dir=<LWJGL-native-directory>` runs the headless RGTC upload
+and rendered-alpha comparison. Native tests are registered with CTest:
+
+```text
+cmake -S native/graphicslib_bc5 -B native-build -DBUILD_TESTING=ON
+cmake --build native-build --config Release
+ctest --test-dir native-build -C Release --output-on-failure
+```
+
+The native CI matrix runs the test with AddressSanitizer on Windows and
+AddressSanitizer plus UndefinedBehaviorSanitizer on Linux. The Java CI matrix
+uses JDK 21, 27, and 28 EA, compiles with `--release 17`, and requires an empty
+`jdeps --jdk-internals` report.
+
+### Compatibility matrix status
+
+`tools/Test-CompatibilityMatrix.ps1` inventories exact installed versions and
+generates every required combination. It reports `NOT_RUN` unless an integration
+command is supplied, and `SKIPPED` when a mod is unavailable; inventory is never
+reported as a compatibility pass.
+
+Local inventory on 2026-09-14:
+
+| Component | Available version | Integration result |
+|---|---:|---|
+| GraphicsLib | 1.12.1 installed; this worktree is 1.12.2 | Not run in Starsector |
+| Fast Rendering | Unavailable | Not run |
+| VRAM Optimizer | 1.0.43 folder (`mod_info.json` has no parseable version) | Not run |
+| Starsector Prepatcher | 0.18.4 | Not run |
+
+No pairwise or all-enabled compatibility result is claimed.
+
+### Performance harness
+
+`ant phase5-benchmark` writes `build/benchmark/java-cache-results.json` with PNG
+encode, BC5 container read/write, Java heap, disk, and calculated VRAM metrics.
+Configure native CMake with `-DGRAPHICSLIB_BUILD_BENCHMARKS=ON` for native encode
+wall time, peak resident memory, output size, and the asserted worker count.
+Acceptance remains incomplete until a controlled Starsector run supplies texture
+upload and gameplay frame-time results and confirms that steady-state frame time
+does not regress beyond measurement noise.
+
+## Development plan
+
+The proposed persistent BC5 normal-map cache is documented in `plan/feature-bc5-normal-cache-1.md`.
+
+## License
+
+GraphicsLib is licensed under [CC BY 4.0](LICENSE).
