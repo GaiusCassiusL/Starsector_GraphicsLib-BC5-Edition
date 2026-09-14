@@ -1,4 +1,4 @@
-# GraphicsLib
+# GraphicsLib-BC5-Edition
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
