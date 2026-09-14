@@ -11,9 +11,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_ISPC_HEADER_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ispc_headers")
 set(CMAKE_ISPC_INSTRUCTION_SETS "sse2-i32x4")
 
-add_library(graphicslib_bc5_codec OBJECT
-    ../third_party/ispc_texcomp/ispc_texcomp.cpp
+add_library(graphicslib_bc5_ispc OBJECT
     ../third_party/ispc_texcomp/kernel_bc5.ispc)
+
+add_library(graphicslib_bc5_codec OBJECT
+    ../third_party/ispc_texcomp/ispc_texcomp.cpp)
+
+add_dependencies(graphicslib_bc5_codec graphicslib_bc5_ispc)
 
 target_include_directories(graphicslib_bc5_codec PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/ispc_headers"
@@ -21,6 +25,7 @@ target_include_directories(graphicslib_bc5_codec PRIVATE
 
 add_library(graphicslib_bc5 SHARED
     graphicslib_bc5_jni.cpp
+    $<TARGET_OBJECTS:graphicslib_bc5_ispc>
     $<TARGET_OBJECTS:graphicslib_bc5_codec>)
 
 target_include_directories(graphicslib_bc5 PRIVATE
@@ -53,6 +58,7 @@ install(TARGETS graphicslib_bc5
 if(BUILD_TESTING)
     add_executable(graphicslib_bc5_headless_test
         graphicslib_bc5_headless_test.cpp
+        $<TARGET_OBJECTS:graphicslib_bc5_ispc>
         $<TARGET_OBJECTS:graphicslib_bc5_codec>)
     target_include_directories(graphicslib_bc5_headless_test PRIVATE
         ${JNI_INCLUDE_DIRS}
@@ -72,6 +78,7 @@ option(GRAPHICSLIB_BUILD_BENCHMARKS "Build the non-acceptance native benchmark h
 if(GRAPHICSLIB_BUILD_BENCHMARKS)
     add_executable(graphicslib_bc5_benchmark
         graphicslib_bc5_benchmark.cpp
+        $<TARGET_OBJECTS:graphicslib_bc5_ispc>
         $<TARGET_OBJECTS:graphicslib_bc5_codec>)
     target_include_directories(graphicslib_bc5_benchmark PRIVATE
         ${JNI_INCLUDE_DIRS}

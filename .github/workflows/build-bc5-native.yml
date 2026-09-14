@@ -31,17 +31,13 @@ jobs:
           - os: ubuntu-24.04
             archive: ispc-v1.26.0-linux.tar.gz
             archive_sha256: a50e1d504a6e9bd719188ee57257d76475c8abee957ff9160307756c2a1bbe17
-            cmake_preset: linux
             target_dir: linux-x86_64
             library: libgraphicslib_bc5.so
-            sanitizer_flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
           - os: windows-2022
             archive: ispc-v1.26.0-windows.zip
             archive_sha256: cffe9904d32260994fa264f8fca60eac7be9f8995c122bacf456a1c66ac72987
-            cmake_preset: windows
             target_dir: windows-x86_64
             library: graphicslib_bc5.dll
-            sanitizer_flags: "/fsanitize=address"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -63,27 +59,38 @@ jobs:
           test -n "$ispc_bin"
           echo "$(dirname "$ispc_bin")" >> "$GITHUB_PATH"
 
-      - name: Configure
-        shell: bash
-        run: >
-          cmake -S native/graphicslib_bc5 -B native-build -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_INSTALL_PREFIX="$PWD/native-install"
-          -DBUILD_TESTING=ON
-          -DCMAKE_CXX_FLAGS="${{ matrix.sanitizer_flags }}"
-          -DCMAKE_C_COMPILER_LAUNCHER=""
-          -DCMAKE_CXX_COMPILER_LAUNCHER=""
-
-      - name: Build and stage
+      - name: Build and test Linux
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          cmake -S native/graphicslib_bc5 -B native-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/native-install" \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build native-build --config Release
           ctest --test-dir native-build -C Release --output-on-failure
           cmake --install native-build --config Release
           mkdir -p "package/src/native/${{ matrix.target_dir }}"
           cp "native-install/${{ matrix.library }}" \
             "package/src/native/${{ matrix.target_dir }}/${{ matrix.library }}"
+
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S native\graphicslib_bc5 -B native-build -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_INSTALL_PREFIX="%CD%\native-install" ^
+            -DBUILD_TESTING=ON ^
+            -DCMAKE_CXX_FLAGS="/fsanitize=address"
+          cmake --build native-build --config Release
+          ctest --test-dir native-build -C Release --output-on-failure
+          cmake --install native-build --config Release
+          mkdir "package\src\native\${{ matrix.target_dir }}"
+          copy /Y "native-install\${{ matrix.library }}" "package\src\native\${{ matrix.target_dir }}\${{ matrix.library }}"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
