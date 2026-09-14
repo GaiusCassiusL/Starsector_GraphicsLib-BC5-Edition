@@ -1,0 +1,12 @@
+/build/
+/dist/
+/src/jars/Graphics.jar
+/src/cache/
+/.tools/
+/nbproject/private/
+/.ci-cache/
+/native-build/
+/native-install/
+/src/native/windows-x86_64/*.dll
+/src/native/linux-x86_64/*.so
+*~

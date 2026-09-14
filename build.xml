@@ -1,0 +1,259 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- You may freely edit this file. See commented blocks below for -->
+<!-- some examples of how to customize the build. -->
+<!-- (If you delete it and reopen the project it will be recreated.) -->
+<!-- By default, only the Clean and Build commands use this build script. -->
+<!-- Commands such as Run, Debug, and Test only use this build script if -->
+<!-- the Compile on Save feature is turned off for the project. -->
+<!-- You can turn off the Compile on Save (or Deploy on Save) setting -->
+<!-- in the project's Project Properties dialog box.-->
+<project name="Graphics" default="default" basedir=".">
+    <description>Builds, tests, and runs the project Graphics.</description>
+    <import file="nbproject/build-impl.xml"/>
+    <property name="graphicslib.version" value="1.12.2"/>
+    <property name="release.output.dir" location="dist"/>
+    <property name="release.stage.dir" location="build/release"/>
+    <property name="release.jar" location="dist/Graphics.jar"/>
+    <property name="native.root" location="src/native"/>
+    <property name="native.checksums.file" location="${native.root}/checksums.sha256"/>
+    <property name="native.license.file" location="native/third_party/ispc_texcomp/LICENSE.txt"/>
+    <property name="windows.native.file" location="${native.root}/windows-x86_64/graphicslib_bc5.dll"/>
+    <property name="linux.native.file" location="${native.root}/linux-x86_64/libgraphicslib_bc5.so"/>
+    <property name="windows.stage.dir" location="${release.stage.dir}/windows/GraphicsLib"/>
+    <property name="linux.stage.dir" location="${release.stage.dir}/linux/GraphicsLib"/>
+    <property name="release.timestamp" value="1789401600000"/>
+    <property name="starsector.native.dir" value="."/>
+
+    <target name="phase3-test" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.test.classes.dir}"
+               source="${javac.source}" target="${javac.target}"
+               includeantruntime="false">
+            <classpath path="${javac.test.classpath}"/>
+            <exclude name="**/BC5OpenGLIntegrationTest.java"/>
+        </javac>
+        <java classname="org.dark.shaders.util.BC5CacheTest" fork="true"
+              failonerror="true">
+            <classpath path="${run.test.classpath}"/>
+        </java>
+    </target>
+
+    <target name="release17-compile" depends="compile">
+        <delete dir="${build.dir}/release17/classes"/>
+        <mkdir dir="${build.dir}/release17/classes"/>
+        <javac srcdir="${src.dir}" destdir="${build.dir}/release17/classes"
+               release="17" encoding="${source.encoding}" includeantruntime="false">
+            <classpath path="${javac.classpath}"/>
+        </javac>
+    </target>
+
+    <target name="release17-test-compile" depends="release17-compile">
+        <delete dir="${build.dir}/release17/test-classes"/>
+        <mkdir dir="${build.dir}/release17/test-classes"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.dir}/release17/test-classes"
+               release="17" includeantruntime="false">
+            <classpath path="${javac.classpath}:${build.dir}/release17/classes"/>
+        </javac>
+    </target>
+
+    <target name="phase5-test" depends="release17-test-compile,phase3-test"
+            description="Run BC5 unit, persistence, invalidation, and fixed-vector tests."/>
+
+    <target name="phase5-opengl-test" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.test.classes.dir}"
+               source="${javac.source}" target="${javac.target}" includeantruntime="false"
+               includes="**/BC5OpenGLIntegrationTest.java">
+            <classpath path="${javac.test.classpath}"/>
+        </javac>
+        <java classname="org.dark.shaders.util.BC5OpenGLIntegrationTest" fork="true"
+              failonerror="true">
+            <classpath path="${run.test.classpath}"/>
+            <jvmarg value="-Djava.library.path=${starsector.native.dir}"/>
+        </java>
+    </target>
+
+    <target name="phase5-benchmark" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.test.classes.dir}"
+               source="${javac.source}" target="${javac.target}" includeantruntime="false"
+               includes="**/BC5Benchmark.java">
+            <classpath path="${javac.test.classpath}"/>
+        </javac>
+        <java classname="org.dark.shaders.util.BC5Benchmark" fork="true"
+              failonerror="true">
+            <classpath path="${run.test.classpath}"/>
+        </java>
+    </target>
+
+    <target name="-verify-release-inputs">
+        <available file="${release.jar}" type="file" property="release.jar.present"/>
+        <available file="${windows.native.file}" type="file" property="windows.native.present"/>
+        <available file="${linux.native.file}" type="file" property="linux.native.present"/>
+        <available file="${native.checksums.file}" type="file" property="native.checksums.present"/>
+        <available file="${native.license.file}" type="file" property="native.license.present"/>
+        <fail unless="release.jar.present"
+              message="Release JAR is missing: ${release.jar}. Run 'ant clean jar' first."/>
+        <fail unless="windows.native.present"
+              message="Windows BC5 release binary is missing: ${windows.native.file}"/>
+        <fail unless="linux.native.present"
+              message="Linux BC5 release binary is missing: ${linux.native.file}"/>
+        <fail unless="native.checksums.present"
+              message="Native SHA-256 manifest is missing: ${native.checksums.file}"/>
+        <fail unless="native.license.present"
+              message="ispc_texcomp license is missing: ${native.license.file}"/>
+
+        <checksum file="${windows.native.file}" algorithm="SHA-256"
+                  property="windows.native.sha256"/>
+        <checksum file="${linux.native.file}" algorithm="SHA-256"
+                  property="linux.native.sha256"/>
+        <loadfile property="native.checksums.contents" srcFile="${native.checksums.file}"/>
+        <condition property="windows.checksum.valid">
+            <contains string="${native.checksums.contents}"
+                      substring="${windows.native.sha256}  native/windows-x86_64/graphicslib_bc5.dll"/>
+        </condition>
+        <condition property="linux.checksum.valid">
+            <contains string="${native.checksums.contents}"
+                      substring="${linux.native.sha256}  native/linux-x86_64/libgraphicslib_bc5.so"/>
+        </condition>
+        <fail unless="windows.checksum.valid"
+              message="Windows BC5 binary is absent from the SHA-256 manifest or its checksum does not match."/>
+        <fail unless="linux.checksum.valid"
+              message="Linux BC5 binary is absent from the SHA-256 manifest or its checksum does not match."/>
+    </target>
+
+    <target name="-stage-release-common" depends="-verify-release-inputs">
+        <delete dir="${release.stage.dir}"/>
+        <mkdir dir="${windows.stage.dir}"/>
+        <mkdir dir="${linux.stage.dir}"/>
+        <copy todir="${windows.stage.dir}">
+            <fileset dir="src">
+                <exclude name="native/**"/>
+                <exclude name="jars/Graphics.jar"/>
+            </fileset>
+        </copy>
+        <copy todir="${linux.stage.dir}">
+            <fileset dir="src">
+                <exclude name="native/**"/>
+                <exclude name="jars/Graphics.jar"/>
+            </fileset>
+        </copy>
+        <copy file="${release.jar}" tofile="${windows.stage.dir}/jars/Graphics.jar"/>
+        <copy file="${release.jar}" tofile="${linux.stage.dir}/jars/Graphics.jar"/>
+    </target>
+
+    <target name="-stage-platform-natives" depends="-stage-release-common">
+        <copy file="${windows.native.file}"
+              tofile="${windows.stage.dir}/native/windows-x86_64/graphicslib_bc5.dll"/>
+        <copy file="${linux.native.file}"
+              tofile="${linux.stage.dir}/native/linux-x86_64/libgraphicslib_bc5.so"/>
+        <copy file="${native.license.file}"
+              tofile="${windows.stage.dir}/native/LICENSE.ispc_texcomp.txt"/>
+        <copy file="${native.license.file}"
+              tofile="${linux.stage.dir}/native/LICENSE.ispc_texcomp.txt"/>
+        <echo file="${windows.stage.dir}/native/checksums.sha256"
+              encoding="US-ASCII">${windows.native.sha256}  native/windows-x86_64/graphicslib_bc5.dll${line.separator}</echo>
+        <echo file="${linux.stage.dir}/native/checksums.sha256"
+              encoding="US-ASCII">${linux.native.sha256}  native/linux-x86_64/libgraphicslib_bc5.so${line.separator}</echo>
+        <touch millis="${release.timestamp}">
+            <fileset dir="${release.stage.dir}"/>
+        </touch>
+    </target>
+
+    <target name="-assert-release-identity" depends="-stage-platform-natives">
+        <checksum algorithm="SHA-256" totalproperty="windows.non-native.sha256"
+                  todir="${release.stage.dir}/checksums/windows">
+            <fileset dir="${windows.stage.dir}">
+                <exclude name="native/**"/>
+            </fileset>
+        </checksum>
+        <checksum algorithm="SHA-256" totalproperty="linux.non-native.sha256"
+                  todir="${release.stage.dir}/checksums/linux">
+            <fileset dir="${linux.stage.dir}">
+                <exclude name="native/**"/>
+            </fileset>
+        </checksum>
+        <condition property="release.non-native.identical">
+            <equals arg1="${windows.non-native.sha256}" arg2="${linux.non-native.sha256}"/>
+        </condition>
+        <fail unless="release.non-native.identical"
+              message="Windows and Linux release packages contain different non-native content."/>
+    </target>
+
+    <target name="package-windows" depends="-assert-release-identity">
+        <mkdir dir="${release.output.dir}"/>
+        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-windows.zip"/>
+        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-windows.zip"
+             basedir="${release.stage.dir}/windows" filesonly="true"/>
+    </target>
+
+    <target name="package-linux" depends="-assert-release-identity">
+        <mkdir dir="${release.output.dir}"/>
+        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-linux.zip"/>
+        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-linux.zip"
+             basedir="${release.stage.dir}/linux" filesonly="true"/>
+    </target>
+
+    <target name="package-release" depends="package-windows,package-linux"
+            description="Build target-specific complete mod archives from prebuilt native release binaries."/>
+    <!--
+
+    There exist several targets which are by default empty and which can be 
+    used for execution of your tasks. These targets are usually executed 
+    before and after some main targets. They are: 
+
+      -pre-init:                 called before initialization of project properties
+      -post-init:                called after initialization of project properties
+      -pre-compile:              called before javac compilation
+      -post-compile:             called after javac compilation
+      -pre-compile-single:       called before javac compilation of single file
+      -post-compile-single:      called after javac compilation of single file
+      -pre-compile-test:         called before javac compilation of JUnit tests
+      -post-compile-test:        called after javac compilation of JUnit tests
+      -pre-compile-test-single:  called before javac compilation of single JUnit test
+      -post-compile-test-single: called after javac compilation of single JUunit test
+      -pre-jar:                  called before JAR building
+      -post-jar:                 called after JAR building
+      -post-clean:               called after cleaning build products
+
+    (Targets beginning with '-' are not intended to be called on their own.)
+
+    Example of inserting an obfuscator after compilation could look like this:
+
+        <target name="-post-compile">
+            <obfuscate>
+                <fileset dir="${build.classes.dir}"/>
+            </obfuscate>
+        </target>
+
+    For list of available properties check the imported 
+    nbproject/build-impl.xml file. 
+
+
+    Another way to customize the build is by overriding existing main targets.
+    The targets of interest are: 
+
+      -init-macrodef-javac:     defines macro for javac compilation
+      -init-macrodef-junit:     defines macro for junit execution
+      -init-macrodef-debug:     defines macro for class debugging
+      -init-macrodef-java:      defines macro for class execution
+      -do-jar:                  JAR building
+      run:                      execution of project 
+      -javadoc-build:           Javadoc generation
+      test-report:              JUnit report generation
+
+    An example of overriding the target for project execution could look like this:
+
+        <target name="run" depends="Graphics-impl.jar">
+            <exec dir="bin" executable="launcher.exe">
+                <arg file="${dist.jar}"/>
+            </exec>
+        </target>
+
+    Notice that the overridden target depends on the jar target and not only on 
+    the compile target as the regular run target does. Again, for a list of available 
+    properties which you can use, check the target you are overriding in the
+    nbproject/build-impl.xml file. 
+
+    -->
+</project>

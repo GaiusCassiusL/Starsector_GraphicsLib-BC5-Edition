@@ -1,0 +1,10 @@
+Project: Intel ISPC Texture Compressor
+Repository: https://github.com/GameTechDev/ISPCTextureCompressor
+Revision: 79ddbc90334fc31edd438e68ccb0fe99b4e15aab
+Files: ispc_texcomp/ispc_texcomp.h, ispc_texcomp/ispc_texcomp.cpp,
+       ispc_texcomp/kernel.ispc, license.txt
+
+Only the BC5 entry point and its required kernel code are retained. The
+extraction is source-compatible with the upstream rgba_surface and
+CompressBlocksBC5 API. No BC1, BC3, BC4, BC6H, BC7, ETC, or ASTC codec is
+compiled into GraphicsLib's native library.
