@@ -1,5 +1,9 @@
 # GraphicsLib
 
+> **Fork notice:** This is an unofficial fork of GraphicsLib, originally created by
+> **DarkRevenant**. The original mod and its authorship are credited to DarkRevenant;
+> this fork adds the BC5 normal-map cache changes documented below.
+
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
 ## Requirements
