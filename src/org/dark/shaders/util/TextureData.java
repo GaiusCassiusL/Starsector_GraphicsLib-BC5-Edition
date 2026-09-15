@@ -879,7 +879,8 @@ public class TextureData {
             return;
         }
 
-        String modVersionData = Global.getSettings().getGameVersion();
+        String modVersionData = Global.getSettings().getGameVersion()
+                + "|normalGeneration=" + BC5Cache.NORMAL_GENERATION_VERSION;
         final List<ModSpecAPI> mods = Global.getSettings().getModManager().getEnabledModsCopy();
         for (ModSpecAPI mod : mods) {
             modVersionData += mod.getId() + mod.getVersion();
@@ -2263,37 +2264,38 @@ public class TextureData {
         final Class<?> fileClass;
         final Class<?> imageIoClass;
         final MethodHandle filePathConstructor;
+        final MethodHandle imageioRead;
         final MethodHandle imageioWrite;
 
         try {
             fileClass = Class.forName("java.io.File", false, Class.class.getClassLoader());
             imageIoClass = Class.forName("javax.imageio.ImageIO", true, Class.class.getClassLoader());
             filePathConstructor = MethodHandles.lookup().findConstructor(fileClass, MethodType.methodType(void.class, String.class, String.class));
+            imageioRead = MethodHandles.lookup().findStatic(imageIoClass, "read",
+                    MethodType.methodType(BufferedImage.class, InputStream.class));
             imageioWrite = MethodHandles.lookup().findStatic(imageIoClass, "write", MethodType.methodType(boolean.class, RenderedImage.class, String.class, fileClass));
         } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException e) {
             Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to reflect when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
         }
 
-        final int prevBoundTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        sprite.bindTexture();
-        final int texWidth = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
-        final int texHeight = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
-        if (texWidth < 1 || texHeight < 1 || texWidth > BC5Cache.MAX_DIMENSION
-                || texHeight > BC5Cache.MAX_DIMENSION
-                || (long) texWidth * texHeight * 4L > Integer.MAX_VALUE) {
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevBoundTex);
+        final BufferedImage sourceImage;
+        try (InputStream input = Global.getSettings().openStream(spritePath)) {
+            sourceImage = (BufferedImage) imageioRead.invoke(input);
+        } catch (Throwable e) {
             Global.getLogger(TextureData.class).log(Level.ERROR,
-                    "Invalid source texture dimensions for " + spritePath);
+                    "Failed to read source image when generating normal map for " + key
+                    + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
         }
-        final int texSize = Math.toIntExact((long) texWidth * texHeight * 4L);
-        final ByteBuffer texBuffer = ByteBuffer.allocateDirect(texSize);
-        GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, texBuffer);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevBoundTex);
-
-        final int trueWidth = Math.round(texWidth * sprite.getTextureWidth());
-        final int trueHeight = Math.round(texHeight * sprite.getTextureHeight());
+        if (sourceImage == null) {
+            Global.getLogger(TextureData.class).log(Level.ERROR,
+                    "Unsupported source image when generating normal map for " + key
+                    + " (" + type.name() + frameStr + "): " + spritePath);
+            return null;
+        }
+        final int trueWidth = sourceImage.getWidth();
+        final int trueHeight = sourceImage.getHeight();
         if (trueWidth < 1 || trueHeight < 1 || trueWidth > BC5Cache.MAX_DIMENSION
                 || trueHeight > BC5Cache.MAX_DIMENSION
                 || (long) trueWidth * trueHeight * 4L > Integer.MAX_VALUE) {
@@ -2302,36 +2304,25 @@ public class TextureData {
             return null;
         }
         final int trueSize = Math.toIntExact((long) trueWidth * trueHeight * 4L);
-        final int yDiff = texHeight - trueHeight;
         double avgLuminosity = 0.0;
         double pixelWeight = 0.0;
-        final byte pixel[] = new byte[4];
+        final ByteBuffer sourceRgbaData = imageToRgba(sourceImage);
         final ByteBuffer normalRgbaData = ByteBuffer.allocateDirect(trueSize);
         final double heightMap[][] = new double[trueWidth][trueHeight];
-        for (int y = (texHeight - 1); y >= 0; y--) {
-            for (int x = 0; x < texWidth; x++) {
-                pixel[0] = texBuffer.get();
-                pixel[1] = texBuffer.get();
-                pixel[2] = texBuffer.get();
-                pixel[3] = texBuffer.get();
-                if (x >= trueWidth) {
-                    continue;
-                }
-                if (y < yDiff) {
-                    continue;
-                }
+        for (int y = 0; y < trueHeight; y++) {
+            for (int x = 0; x < trueWidth; x++) {
+                final int idx = (x + (y * trueWidth)) * 4;
+                final int alphaByte = sourceRgbaData.get(idx + 3) & 0xff;
+                normalRgbaData.put(idx + 3, (byte) alphaByte);
 
-                final int idx = (x + ((y - yDiff) * trueWidth)) * 4;
-                normalRgbaData.put(idx + 3, pixel[3]); // Alpha
-
-                final double alpha = ((pixel[3] < 0) ? (pixel[3] + 256) : pixel[3]) / 255.0;
-                final double red = (((pixel[0] < 0) ? (pixel[0] + 256) : pixel[0]) / 255.0) * alpha;
-                final double green = (((pixel[1] < 0) ? (pixel[1] + 256) : pixel[1]) / 255.0) * alpha;
-                final double blue = (((pixel[2] < 0) ? (pixel[2] + 256) : pixel[2]) / 255.0) * alpha;
+                final double alpha = alphaByte / 255.0;
+                final double red = ((sourceRgbaData.get(idx) & 0xff) / 255.0) * alpha;
+                final double green = ((sourceRgbaData.get(idx + 1) & 0xff) / 255.0) * alpha;
+                final double blue = ((sourceRgbaData.get(idx + 2) & 0xff) / 255.0) * alpha;
 
                 /* Luminosity = Height; quick and dirty */
-                heightMap[x][y - yDiff] = Math.max(0.0, Math.min(1.0, Math.sqrt((0.299 * red * red) + (0.587 * green * green) + (0.114 * blue * blue))));
-                avgLuminosity += heightMap[x][y - yDiff];
+                heightMap[x][y] = Math.max(0.0, Math.min(1.0, Math.sqrt((0.299 * red * red) + (0.587 * green * green) + (0.114 * blue * blue))));
+                avgLuminosity += heightMap[x][y];
                 pixelWeight += alpha;
             }
         }
@@ -2688,6 +2679,22 @@ public class TextureData {
             abgr[index + 3] = rgba.get(index);
         }
         return image;
+    }
+
+    static ByteBuffer imageToRgba(BufferedImage image) {
+        final int width = image.getWidth();
+        final int height = image.getHeight();
+        final int[] argb = image.getRGB(0, 0, width, height, null, 0, width);
+        final ByteBuffer rgba = ByteBuffer.allocateDirect(
+                Math.toIntExact((long) width * height * 4L));
+        for (int pixel = 0; pixel < argb.length; ++pixel) {
+            final int index = pixel * 4;
+            rgba.put(index, (byte) (argb[pixel] >>> 16));
+            rgba.put(index + 1, (byte) (argb[pixel] >>> 8));
+            rgba.put(index + 2, (byte) argb[pixel]);
+            rgba.put(index + 3, (byte) (argb[pixel] >>> 24));
+        }
+        return rgba;
     }
 
     private static void heightMapToNormalMap(double heightMap[][], ByteBuffer normalRgbaData) {

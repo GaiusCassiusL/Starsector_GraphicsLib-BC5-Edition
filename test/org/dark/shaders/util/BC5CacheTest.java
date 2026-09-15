@@ -1,5 +1,6 @@
 package org.dark.shaders.util;
 
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -32,12 +33,26 @@ public final class BC5CacheTest {
             testPersistenceAndSelectiveInvalidation(root);
             testInterruptedWriteAndStaleParts(root);
             testPngFallback();
+            testSourceImageChannels();
             testFixedNativeVector();
             testVram();
         } finally {
             deleteTree(root);
         }
         System.out.println("BC5CacheTest: PASS (" + tests + " assertions)");
+    }
+
+    private static void testSourceImageChannels() {
+        final BufferedImage source = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0x7f123456);
+        source.setRGB(1, 0, 0xffabcdef);
+        final ByteBuffer rgba = TextureData.imageToRgba(source);
+        check((rgba.get(0) & 0xff) == 0x12, "source red");
+        check((rgba.get(1) & 0xff) == 0x34, "source green");
+        check((rgba.get(2) & 0xff) == 0x56, "source blue");
+        check((rgba.get(3) & 0xff) == 0x7f, "source alpha");
+        check((rgba.get(4) & 0xff) == 0xab, "second source red");
+        check((rgba.get(7) & 0xff) == 0xff, "second source alpha");
     }
 
     private static void testContainer(Path root) throws Exception {
