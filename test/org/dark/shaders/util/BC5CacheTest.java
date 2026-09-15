@@ -1,5 +1,6 @@
 package org.dark.shaders.util;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -131,13 +132,20 @@ public final class BC5CacheTest {
         final byte[] settings = BC5Cache.fingerprint("settings");
         final Path entryA = cache.resolve("a.bc5");
         final Path entryB = cache.resolve("b.bc5");
+        final Path entryC = cache.resolve("c.bc5");
         writeEntry(entryA, (byte) 3);
         writeEntry(entryB, (byte) 4);
+        writeEntry(entryC, (byte) 5);
+        final BC5Cache.Source resolvedSource = BC5Cache.Source.fromResolvedResource(
+                "source-c.png", new ByteArrayInputStream(
+                        "same-c".getBytes(StandardCharsets.UTF_8)));
         final BC5Cache.Index index = new BC5Cache.Index(cache.toString());
         index.beginBatch();
         index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
         index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, 4, 4,
+                BC5Encoder.MIP_FULL_CHAIN);
+        index.put(entryC.toString(), resolvedSource, resolvedSource.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
         check(!Files.exists(cache.resolve("index.json")),
                 "batch defers index persistence");
@@ -153,6 +161,18 @@ public final class BC5CacheTest {
                 "second launch preserves cache timestamp");
         check(Files.getLastModifiedTime(cache.resolve("index.json")).equals(indexTime),
                 "second launch performs no index write");
+        final BC5Cache.Source sameResolvedSource = BC5Cache.Source.fromResolvedResource(
+                "source-c.png", new ByteArrayInputStream(
+                        "same-c".getBytes(StandardCharsets.UTF_8)));
+        check(secondLaunch.validFingerprint(entryC.toString(), sameResolvedSource,
+                settings, BC5Encoder.MIP_FULL_CHAIN) != null,
+                "resolved resource cache hit");
+        final BC5Cache.Source changedResolvedSource = BC5Cache.Source.fromResolvedResource(
+                "source-c.png", new ByteArrayInputStream(
+                        "different-c".getBytes(StandardCharsets.UTF_8)));
+        check(secondLaunch.validFingerprint(entryC.toString(), changedResolvedSource,
+                settings, BC5Encoder.MIP_FULL_CHAIN) == null,
+                "resolved resource content invalidation");
 
         Thread.sleep(5L);
         Files.writeString(sourcePathA, "same-a", StandardCharsets.UTF_8,

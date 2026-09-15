@@ -2,6 +2,7 @@ package org.dark.shaders.util;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -281,6 +282,18 @@ public final class BC5Cache {
         return sha256().digest(data);
     }
 
+    private static byte[] digest(InputStream data) throws IOException {
+        final MessageDigest digest = sha256();
+        final byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = data.read(buffer)) >= 0) {
+            if (read > 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return digest.digest();
+    }
+
     private static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
@@ -346,12 +359,19 @@ public final class BC5Cache {
         public final String file;
         public final long size;
         public final long modified;
+        private final byte[] knownSha256;
 
         public Source(String modId, String modVersion, String path, String file) {
+            this(modId, modVersion, path, file, null);
+        }
+
+        private Source(String modId, String modVersion, String path, String file,
+                byte[] knownSha256) {
             this.modId = modId == null ? "" : modId;
             this.modVersion = modVersion == null ? "" : modVersion;
             this.path = path;
             this.file = file;
+            this.knownSha256 = knownSha256 == null ? null : knownSha256.clone();
             long fileSize = -1L;
             long fileModified = -1L;
             try {
@@ -365,7 +385,14 @@ public final class BC5Cache {
             this.modified = fileModified;
         }
 
+        static Source fromResolvedResource(String path, InputStream input) throws IOException {
+            return new Source("", "", path, null, digest(input));
+        }
+
         public byte[] sha256() throws IOException {
+            if (knownSha256 != null) {
+                return knownSha256.clone();
+            }
             if (file == null || !SandboxFileIO.isFile(file)) {
                 return fingerprint(modId + "\n" + modVersion + "\n" + path);
             }
@@ -409,7 +436,9 @@ public final class BC5Cache {
                     record.mipPolicy == BC5Encoder.MIP_FULL_CHAIN
                             ? 32 - Integer.numberOfLeadingZeros(
                                     Math.max(record.width, record.height)) : 1);
-            if (record.sourceSize == source.size && record.sourceModified == source.modified) {
+            if (source.size >= 0L && source.modified >= 0L
+                    && record.sourceSize == source.size
+                    && record.sourceModified == source.modified) {
                 return unhex(record.sourceSha256);
             }
             final byte[] current = source.sha256();

@@ -3,6 +3,7 @@ project(graphicslib_bc5 VERSION 1.0.0 LANGUAGES CXX ISPC)
 
 include(CTest)
 find_package(JNI REQUIRED)
+find_package(Threads REQUIRED)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 17)
@@ -33,6 +34,7 @@ target_include_directories(graphicslib_bc5 PRIVATE
     ${JNI_INCLUDE_DIRS}
     "${CMAKE_CURRENT_BINARY_DIR}/ispc_headers"
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ispc_texcomp")
+target_link_libraries(graphicslib_bc5 PRIVATE Threads::Threads)
 
 if(MSVC)
     target_compile_options(graphicslib_bc5_codec PRIVATE
@@ -65,6 +67,7 @@ if(BUILD_TESTING)
         ${JNI_INCLUDE_DIRS}
         "${CMAKE_CURRENT_BINARY_DIR}/ispc_headers"
         "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ispc_texcomp")
+    target_link_libraries(graphicslib_bc5_headless_test PRIVATE Threads::Threads)
     if(MSVC)
         target_compile_options(graphicslib_bc5_headless_test PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:/W4;/WX;/permissive->)
@@ -85,6 +88,7 @@ if(GRAPHICSLIB_BUILD_BENCHMARKS)
         ${JNI_INCLUDE_DIRS}
         "${CMAKE_CURRENT_BINARY_DIR}/ispc_headers"
         "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ispc_texcomp")
+    target_link_libraries(graphicslib_bc5_benchmark PRIVATE Threads::Threads)
     if(WIN32)
         target_link_libraries(graphicslib_bc5_benchmark PRIVATE psapi)
     endif()

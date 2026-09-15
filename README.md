@@ -83,7 +83,8 @@ No pairwise or all-enabled compatibility result is claimed.
 `ant phase5-benchmark` writes `build/benchmark/java-cache-results.json` with PNG
 encode, BC5 container read/write, Java heap, disk, and calculated VRAM metrics.
 Configure native CMake with `-DGRAPHICSLIB_BUILD_BENCHMARKS=ON` for native encode
-wall time, peak resident memory, output size, and the asserted worker count.
+wall time, single-thread versus bounded multicore performance, peak resident
+memory, output size, and bit-identical output verification.
 Acceptance remains incomplete until a controlled Starsector run supplies texture
 upload and gameplay frame-time results and confirms that steady-state frame time
 does not regress beyond measurement noise.

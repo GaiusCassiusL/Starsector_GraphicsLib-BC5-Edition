@@ -23,6 +23,7 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.RenderedImage;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -85,6 +86,7 @@ public class TextureData {
     private static final Set<String> allHullStyles = new LinkedHashSet<>();
     private static BC5Cache.Index bc5CacheIndex;
     private static String bc5CacheIndexDirectory;
+    private static final Map<String, BC5Cache.Source> bc5SourceCache = new HashMap<>(1000);
 
     private static int wastedBytesTotal = 0;
     private static final Set<String> consideredSprites = new HashSet<>(1000);
@@ -2598,35 +2600,18 @@ public class TextureData {
                 BC5Encoder.MIP_FULL_CHAIN);
     }
 
-    private static BC5Cache.Source resolveSource(String spritePath) {
-        final List<ModSpecAPI> mods = Global.getSettings().getModManager().getEnabledModsCopy();
-        for (int i = mods.size() - 1; i >= 0; i--) {
-            final ModSpecAPI mod = mods.get(i);
-            try {
-                final String root = SandboxFileIO.canonical(mod.getPath());
-                final String candidate = SandboxFileIO.child(root, spritePath);
-                if (SandboxFileIO.isWithin(candidate, root)
-                        && SandboxFileIO.isFile(candidate)) {
-                    return new BC5Cache.Source(mod.getId(), String.valueOf(mod.getVersion()),
-                            spritePath.replace('\\', '/'), candidate);
-                }
-            } catch (IOException | RuntimeException ignored) {
-            }
+    private static BC5Cache.Source resolveSource(String spritePath) throws IOException {
+        final String normalizedPath = spritePath.replace('\\', '/');
+        final BC5Cache.Source cached = bc5SourceCache.get(normalizedPath);
+        if (cached != null) {
+            return cached;
         }
-        try {
-            final String modRoot = SandboxFileIO.canonical(Global.getSettings().getModManager()
-                    .getModSpec("shaderLib").getPath());
-            final String gameRoot = SandboxFileIO.parent(SandboxFileIO.parent(modRoot));
-            final String candidate = SandboxFileIO.child(gameRoot, spritePath);
-            if (SandboxFileIO.isWithin(candidate, gameRoot)
-                    && SandboxFileIO.isFile(candidate)) {
-                return new BC5Cache.Source("starsector",
-                        Global.getSettings().getGameVersion(),
-                        spritePath.replace('\\', '/'), candidate);
-            }
-        } catch (IOException | RuntimeException ignored) {
+        final BC5Cache.Source source;
+        try (InputStream input = Global.getSettings().openStream(normalizedPath)) {
+            source = BC5Cache.Source.fromResolvedResource(normalizedPath, input);
         }
-        return new BC5Cache.Source("", "", spritePath.replace('\\', '/'), null);
+        bc5SourceCache.put(normalizedPath, source);
+        return source;
     }
 
     private static BC5Cache.Index getBC5Index(String directory) throws IOException {

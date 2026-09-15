@@ -171,6 +171,12 @@ int main()
             GRADIENT_MAX_ANGLE_DEGREES);
     run_case("sharp-gradient-3x3", 3, 3, make_gradient(3, 3, true),
             GRADIENT_MAX_ANGLE_DEGREES);
+    const std::vector<uint8_t> parallel_source = make_gradient(1024, 1024, false);
+    std::vector<uint8_t> single_threaded(1024 * 1024);
+    std::vector<uint8_t> parallel(1024 * 1024);
+    compress_level(parallel_source, 1024, 1024, single_threaded.data(), 1);
+    compress_level(parallel_source, 1024, 1024, parallel.data(), configured_workers());
+    require(parallel == single_threaded, "parallel output matches single-threaded output");
     std::cout << "graphicslib_bc5_headless_test: PASS (4 images, all mips; "
               << "uniform <= " << UNIFORM_MAX_ANGLE_DEGREES
               << " deg, gradients <= " << GRADIENT_MAX_ANGLE_DEGREES << " deg)\n";

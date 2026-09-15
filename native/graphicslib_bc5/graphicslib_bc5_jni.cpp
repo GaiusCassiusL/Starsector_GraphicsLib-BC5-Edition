@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <new>
+#include <thread>
 #include <vector>
 
 #include "ispc_texcomp.h"
@@ -29,6 +30,42 @@ enum Status : jint {
 constexpr jint MIP_BASE_ONLY = 0;
 constexpr jint MIP_FULL_CHAIN = 1;
 constexpr int MAX_DIMENSION = 16384;
+constexpr unsigned int MAX_WORKERS = 8;
+constexpr std::size_t PARALLEL_PIXEL_THRESHOLD = 512 * 512;
+
+unsigned int configured_workers()
+{
+    return std::max(1U, std::min(MAX_WORKERS, std::thread::hardware_concurrency()));
+}
+
+template<typename Function>
+void parallel_rows(int rows, std::size_t pixels, unsigned int max_workers,
+        const Function& function)
+{
+    const unsigned int workers = pixels >= PARALLEL_PIXEL_THRESHOLD
+            ? std::min(max_workers, static_cast<unsigned int>(rows)) : 1U;
+    if (workers <= 1) {
+        function(0, rows);
+        return;
+    }
+
+    std::vector<std::thread> threads;
+    threads.reserve(workers - 1);
+    try {
+        for (unsigned int worker = 1; worker < workers; ++worker) {
+            const int begin = rows * static_cast<int>(worker) / static_cast<int>(workers);
+            const int end = rows * static_cast<int>(worker + 1) / static_cast<int>(workers);
+            threads.emplace_back(function, begin, end);
+        }
+    } catch (...) {
+        for (std::thread& thread : threads)
+            thread.join();
+        throw;
+    }
+    function(0, rows / static_cast<int>(workers));
+    for (std::thread& thread : threads)
+        thread.join();
+}
 
 bool checked_add(std::size_t a, std::size_t b, std::size_t& result)
 {
@@ -76,88 +113,107 @@ uint8_t encode_component(float value)
 }
 
 void make_next_mip(const std::vector<uint8_t>& source, int source_width, int source_height,
-        std::vector<uint8_t>& destination, int destination_width, int destination_height)
+        std::vector<uint8_t>& destination, int destination_width, int destination_height,
+        unsigned int max_workers = configured_workers())
 {
     destination.resize(static_cast<std::size_t>(destination_width)
             * static_cast<std::size_t>(destination_height) * 4);
-    for (int y = 0; y < destination_height; ++y) {
-        for (int x = 0; x < destination_width; ++x) {
-            float nx = 0.0f;
-            float ny = 0.0f;
-            float nz = 0.0f;
-            float weight = 0.0f;
-            unsigned int alpha_sum = 0;
-            unsigned int sample_count = 0;
-            for (int oy = 0; oy < 2; ++oy) {
-                const int sy = y * 2 + oy;
-                if (sy >= source_height)
-                    continue;
-                for (int ox = 0; ox < 2; ++ox) {
-                    const int sx = x * 2 + ox;
-                    if (sx >= source_width)
+    const auto generate_rows = [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            for (int x = 0; x < destination_width; ++x) {
+                float nx = 0.0f;
+                float ny = 0.0f;
+                float nz = 0.0f;
+                float weight = 0.0f;
+                unsigned int alpha_sum = 0;
+                unsigned int sample_count = 0;
+                for (int oy = 0; oy < 2; ++oy) {
+                    const int sy = y * 2 + oy;
+                    if (sy >= source_height)
                         continue;
-                    const std::size_t index =
-                            (static_cast<std::size_t>(sy) * source_width + sx) * 4;
-                    const float alpha = source[index + 3] / 255.0f;
-                    nx += (source[index] / 127.5f - 1.0f) * alpha;
-                    ny += (source[index + 1] / 127.5f - 1.0f) * alpha;
-                    nz += (source[index + 2] / 127.5f - 1.0f) * alpha;
-                    weight += alpha;
-                    alpha_sum += source[index + 3];
-                    ++sample_count;
+                    for (int ox = 0; ox < 2; ++ox) {
+                        const int sx = x * 2 + ox;
+                        if (sx >= source_width)
+                            continue;
+                        const std::size_t index =
+                                (static_cast<std::size_t>(sy) * source_width + sx) * 4;
+                        const float alpha = source[index + 3] / 255.0f;
+                        nx += (source[index] / 127.5f - 1.0f) * alpha;
+                        ny += (source[index + 1] / 127.5f - 1.0f) * alpha;
+                        nz += (source[index + 2] / 127.5f - 1.0f) * alpha;
+                        weight += alpha;
+                        alpha_sum += source[index + 3];
+                        ++sample_count;
+                    }
                 }
-            }
 
-            if (weight > 0.0f) {
-                nx /= weight;
-                ny /= weight;
-                nz /= weight;
-                const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
-                if (length > 1.0e-12f) {
-                    nx /= length;
-                    ny /= length;
-                    nz /= length;
+                if (weight > 0.0f) {
+                    nx /= weight;
+                    ny /= weight;
+                    nz /= weight;
+                    const float length = std::sqrt(nx * nx + ny * ny + nz * nz);
+                    if (length > 1.0e-12f) {
+                        nx /= length;
+                        ny /= length;
+                        nz /= length;
+                    } else {
+                        nx = ny = 0.0f;
+                        nz = 1.0f;
+                    }
                 } else {
                     nx = ny = 0.0f;
                     nz = 1.0f;
                 }
-            } else {
-                nx = ny = 0.0f;
-                nz = 1.0f;
-            }
 
-            const std::size_t output =
-                    (static_cast<std::size_t>(y) * destination_width + x) * 4;
-            destination[output] = encode_component(nx);
-            destination[output + 1] = encode_component(ny);
-            destination[output + 2] = encode_component(nz);
-            destination[output + 3] = static_cast<uint8_t>(
-                    (alpha_sum + sample_count / 2) / sample_count);
+                const std::size_t output =
+                        (static_cast<std::size_t>(y) * destination_width + x) * 4;
+                destination[output] = encode_component(nx);
+                destination[output + 1] = encode_component(ny);
+                destination[output + 2] = encode_component(nz);
+                destination[output + 3] = static_cast<uint8_t>(
+                        (alpha_sum + sample_count / 2) / sample_count);
+            }
         }
-    }
+    };
+    parallel_rows(destination_height,
+            static_cast<std::size_t>(destination_width) * destination_height,
+            max_workers, generate_rows);
 }
 
-void compress_level(const std::vector<uint8_t>& rgba, int width, int height, uint8_t* output)
+void compress_level(const std::vector<uint8_t>& rgba, int width, int height, uint8_t* output,
+        unsigned int max_workers = configured_workers())
 {
     const int padded_width = (width + 3) & ~3;
     const int padded_height = (height + 3) & ~3;
     std::vector<uint8_t> padded(static_cast<std::size_t>(padded_width)
             * static_cast<std::size_t>(padded_height) * 2);
-    for (int y = 0; y < padded_height; ++y) {
-        const int source_y = std::min(y, height - 1);
-        for (int x = 0; x < padded_width; ++x) {
-            const int source_x = std::min(x, width - 1);
-            const std::size_t source_index =
-                    (static_cast<std::size_t>(source_y) * width + source_x) * 4;
-            const std::size_t destination_index =
-                    (static_cast<std::size_t>(y) * padded_width + x) * 2;
-            padded[destination_index] = rgba[source_index];
-            padded[destination_index + 1] = rgba[source_index + 1];
+    const auto pad_rows = [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const int source_y = std::min(y, height - 1);
+            for (int x = 0; x < padded_width; ++x) {
+                const int source_x = std::min(x, width - 1);
+                const std::size_t source_index =
+                        (static_cast<std::size_t>(source_y) * width + source_x) * 4;
+                const std::size_t destination_index =
+                        (static_cast<std::size_t>(y) * padded_width + x) * 2;
+                padded[destination_index] = rgba[source_index];
+                padded[destination_index + 1] = rgba[source_index + 1];
+            }
         }
-    }
+    };
+    const std::size_t padded_pixels =
+            static_cast<std::size_t>(padded_width) * padded_height;
+    parallel_rows(padded_height, padded_pixels, max_workers, pad_rows);
 
-    rgba_surface surface{padded.data(), padded_width, padded_height, padded_width * 2};
-    CompressBlocksBC5(&surface, output);
+    const int block_rows = padded_height / 4;
+    const auto compress_rows = [&](int begin, int end) {
+        rgba_surface surface{
+                padded.data() + static_cast<std::size_t>(begin) * 4 * padded_width * 2,
+                padded_width, (end - begin) * 4, padded_width * 2};
+        CompressBlocksBC5(&surface,
+                output + static_cast<std::size_t>(begin) * padded_width * 4);
+    };
+    parallel_rows(block_rows, padded_pixels, max_workers, compress_rows);
 }
 
 jint encode(JNIEnv* env, jobject source_buffer, jint width, jint height, jint stride,
