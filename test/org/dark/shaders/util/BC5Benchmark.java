@@ -43,7 +43,7 @@ public final class BC5Benchmark {
         payload.flip();
         final Path cache = output.resolve("benchmark.bc5");
         final long bc5WriteStart = System.nanoTime();
-        BC5Cache.write(cache.toFile(),
+        BC5Cache.write(cache.toString(),
                 new BC5Encoder.EncodedData(payload, SIZE, SIZE, mips),
                 BC5Cache.fingerprint("benchmark-source"),
                 BC5Cache.fingerprint("benchmark-settings"));
@@ -51,7 +51,7 @@ public final class BC5Benchmark {
         long bc5ReadNanos = 0;
         for (int i = 0; i < ITERATIONS; i++) {
             final long start = System.nanoTime();
-            BC5Cache.load(cache.toFile(), BC5Cache.fingerprint("benchmark-source"),
+            BC5Cache.load(cache.toString(), BC5Cache.fingerprint("benchmark-source"),
                     BC5Cache.fingerprint("benchmark-settings"));
             bc5ReadNanos += System.nanoTime() - start;
         }

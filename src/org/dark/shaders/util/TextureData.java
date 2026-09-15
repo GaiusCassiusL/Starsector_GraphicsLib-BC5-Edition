@@ -22,7 +22,6 @@ import com.fs.starfarer.api.util.Misc.WeaponSkinType;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.RenderedImage;
-import java.io.File;
 import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -2161,14 +2160,17 @@ public class TextureData {
         String filePath = filePathForCache(key, type, frame, format);
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();
-        final File bc5Directory = new File(graphicsLibPath, BC5_CACHE_DIR);
-        final File bc5File = new File(graphicsLibPath, filePath);
-        final BC5Cache.Source source = resolveSource(spritePath);
+        String bc5Directory = null;
+        String bc5File = null;
+        BC5Cache.Source source = null;
         BC5Cache.Index bc5Index = null;
 
         SpriteAPI normalSprite;
         if (format == NormalCacheFormat.BC5) {
             try {
+                bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
+                bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
+                source = resolveSource(spritePath);
                 bc5Index = new BC5Cache.Index(bc5Directory);
                 final byte[] sourceFingerprint = bc5Index.validFingerprint(bc5File,
                         source, BC5_GENERATION_FINGERPRINT, BC5Encoder.MIP_FULL_CHAIN);
@@ -2188,7 +2190,9 @@ public class TextureData {
                     return entry;
                 }
             } catch (IOException | RuntimeException e) {
-                BC5Cache.quarantine(bc5File);
+                if (bc5File != null) {
+                    BC5Cache.quarantine(bc5File);
+                }
                 try {
                     if (bc5Index != null) {
                         bc5Index.remove(bc5File);
@@ -2415,7 +2419,9 @@ public class TextureData {
                         + filePath + "\"");
                 return entry;
             } catch (BC5Encoder.EncodingException | IOException | RuntimeException e) {
-                BC5Cache.quarantine(bc5File);
+                if (bc5File != null) {
+                    BC5Cache.quarantine(bc5File);
+                }
                 Global.getLogger(TextureData.class).log(Level.WARN,
                         "BC5 cache generation failed for \"" + spritePath
                         + "\"; using PNG: " + e.getMessage());
@@ -2572,9 +2578,10 @@ public class TextureData {
         for (int i = mods.size() - 1; i >= 0; i--) {
             final ModSpecAPI mod = mods.get(i);
             try {
-                final File root = new File(mod.getPath()).getCanonicalFile();
-                final File candidate = new File(root, spritePath).getCanonicalFile();
-                if (candidate.toPath().startsWith(root.toPath()) && candidate.isFile()) {
+                final String root = SandboxFileIO.canonical(mod.getPath());
+                final String candidate = SandboxFileIO.child(root, spritePath);
+                if (SandboxFileIO.isWithin(candidate, root)
+                        && SandboxFileIO.isFile(candidate)) {
                     return new BC5Cache.Source(mod.getId(), String.valueOf(mod.getVersion()),
                             spritePath.replace('\\', '/'), candidate);
                 }
@@ -2582,11 +2589,12 @@ public class TextureData {
             }
         }
         try {
-            final File modRoot = new File(Global.getSettings().getModManager()
-                    .getModSpec("shaderLib").getPath()).getCanonicalFile();
-            final File gameRoot = modRoot.getParentFile().getParentFile().getCanonicalFile();
-            final File candidate = new File(gameRoot, spritePath).getCanonicalFile();
-            if (candidate.toPath().startsWith(gameRoot.toPath()) && candidate.isFile()) {
+            final String modRoot = SandboxFileIO.canonical(Global.getSettings().getModManager()
+                    .getModSpec("shaderLib").getPath());
+            final String gameRoot = SandboxFileIO.parent(SandboxFileIO.parent(modRoot));
+            final String candidate = SandboxFileIO.child(gameRoot, spritePath);
+            if (SandboxFileIO.isWithin(candidate, gameRoot)
+                    && SandboxFileIO.isFile(candidate)) {
                 return new BC5Cache.Source("starsector",
                         Global.getSettings().getGameVersion(),
                         spritePath.replace('\\', '/'), candidate);
@@ -2602,10 +2610,10 @@ public class TextureData {
         }
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();
-        final File cacheFile = new File(graphicsLibPath, entry.spriteName);
         try {
+            final String cacheFile = SandboxFileIO.child(graphicsLibPath, entry.spriteName);
             final BC5Cache.Index index = new BC5Cache.Index(
-                    new File(graphicsLibPath, BC5_CACHE_DIR));
+                    SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
             final byte[] sourceFingerprint = index.validFingerprint(cacheFile,
                     resolveSource(entry.sourceName), BC5_GENERATION_FINGERPRINT,
                     BC5Encoder.MIP_FULL_CHAIN);

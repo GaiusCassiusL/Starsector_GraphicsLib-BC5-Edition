@@ -1,18 +1,10 @@
 package org.dark.shaders.util;
 
 import java.io.EOFException;
-import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -46,7 +38,7 @@ public final class BC5Cache {
         return digest(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    public static void write(File target, BC5Encoder.EncodedData encoded,
+    public static void write(String target, BC5Encoder.EncodedData encoded,
             byte[] sourceFingerprint, byte[] generationFingerprint) throws IOException {
         requireFingerprint(sourceFingerprint);
         requireFingerprint(generationFingerprint);
@@ -55,57 +47,44 @@ public final class BC5Cache {
             throw new IOException("BC5 encoder returned an invalid payload");
         }
 
-        final Path finalPath = target.toPath();
-        final Path parent = finalPath.getParent();
+        final String parent = SandboxFileIO.parent(target);
         if (parent == null) {
             throw new IOException("Cache entry has no parent directory");
         }
-        Files.createDirectories(parent);
-        final Path partPath = finalPath.resolveSibling(finalPath.getFileName() + ".part");
         final ByteBuffer payload = encoded.data.slice();
         final byte[] payloadHash = digest(payload.duplicate());
-        final ByteBuffer header = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-        header.put(MAGIC);
-        header.putInt(SCHEMA_VERSION);
-        header.putInt(BC5Encoder.ABI_VERSION);
-        header.putInt(encoded.width);
-        header.putInt(encoded.height);
-        header.putInt(encoded.mipCount);
-        header.put(sourceFingerprint);
-        header.put(generationFingerprint);
-        header.putLong(expectedSize);
-        header.put(payloadHash);
-        header.flip();
-
-        try {
-            try (FileChannel output = FileChannel.open(partPath, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                writeFully(output, header);
-                writeFully(output, payload);
-                output.force(true);
-            }
-            load(partPath.toFile(), sourceFingerprint, generationFingerprint);
-            atomicReplace(partPath, finalPath);
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(partPath);
-            throw e;
-        }
+        final ByteBuffer fileData = ByteBuffer.allocate(
+                Math.toIntExact(Math.addExact((long) HEADER_SIZE, expectedSize)))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        fileData.put(MAGIC);
+        fileData.putInt(SCHEMA_VERSION);
+        fileData.putInt(BC5Encoder.ABI_VERSION);
+        fileData.putInt(encoded.width);
+        fileData.putInt(encoded.height);
+        fileData.putInt(encoded.mipCount);
+        fileData.put(sourceFingerprint);
+        fileData.put(generationFingerprint);
+        fileData.putLong(expectedSize);
+        fileData.put(payloadHash);
+        fileData.position(HEADER_SIZE);
+        fileData.put(payload);
+        SandboxFileIO.writeAtomic(target, fileData.array());
+        load(target, sourceFingerprint, generationFingerprint);
     }
 
-    public static Entry load(File file, byte[] expectedSourceFingerprint,
+    public static Entry load(String file, byte[] expectedSourceFingerprint,
             byte[] expectedGenerationFingerprint) throws IOException {
         requireFingerprint(expectedSourceFingerprint);
         requireFingerprint(expectedGenerationFingerprint);
-        final Path path = file.toPath();
-        final long fileSize = Files.size(path);
+        final byte[] fileBytes = SandboxFileIO.readAllBytes(file);
+        final long fileSize = fileBytes.length;
         if (fileSize < HEADER_SIZE) {
             throw new EOFException("Truncated GLB5 header");
         }
 
-        final ByteBuffer header = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-        try (FileChannel input = FileChannel.open(path, StandardOpenOption.READ)) {
-            readFully(input, header);
-            header.flip();
+        final ByteBuffer header = ByteBuffer.wrap(fileBytes, 0, HEADER_SIZE)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        try {
             final byte[] magic = new byte[MAGIC.length];
             header.get(magic);
             if (!Arrays.equals(MAGIC, magic)) {
@@ -144,7 +123,7 @@ public final class BC5Cache {
             } catch (ArithmeticException | OutOfMemoryError e) {
                 throw new IOException("GLB5 payload is too large", e);
             }
-            readFully(input, payload);
+            payload.put(fileBytes, HEADER_SIZE, Math.toIntExact(payloadLength));
             payload.flip();
             if (!MessageDigest.isEqual(payloadHash, digest(payload.duplicate()))) {
                 throw new IOException("GLB5 payload checksum mismatch");
@@ -155,7 +134,7 @@ public final class BC5Cache {
         }
     }
 
-    public static UploadedTexture loadAndUpload(File file, byte[] sourceFingerprint,
+    public static UploadedTexture loadAndUpload(String file, byte[] sourceFingerprint,
             byte[] generationFingerprint) throws IOException {
         int texture = 0;
         int previousTexture = 0;
@@ -247,26 +226,19 @@ public final class BC5Cache {
         return total;
     }
 
-    public static void cleanupParts(File directory) throws IOException {
-        final Path path = directory.toPath();
-        if (!Files.isDirectory(path)) {
-            return;
-        }
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(path, "*.part")) {
-            for (Path file : files) {
-                Files.deleteIfExists(file);
+    public static void cleanupParts(String directory) throws IOException {
+        for (String file : SandboxFileIO.list(directory)) {
+            if (SandboxFileIO.name(file).endsWith(".part")) {
+                SandboxFileIO.deleteIfExists(file);
             }
         }
     }
 
-    public static void quarantine(File file) {
-        final Path source = file.toPath();
-        if (!Files.exists(source)) {
-            return;
-        }
-        final Path invalid = source.resolveSibling(source.getFileName() + ".invalid");
+    public static void quarantine(String file) {
         try {
-            Files.move(source, invalid, StandardCopyOption.REPLACE_EXISTING);
+            if (SandboxFileIO.exists(file)) {
+                SandboxFileIO.move(file, file + ".invalid", true);
+            }
         } catch (IOException ignored) {
             // A bad cache entry will simply fail validation again if it cannot be renamed.
         }
@@ -298,29 +270,6 @@ public final class BC5Cache {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
-        }
-    }
-
-    private static void readFully(FileChannel channel, ByteBuffer target) throws IOException {
-        while (target.hasRemaining()) {
-            if (channel.read(target) < 0) {
-                throw new EOFException("Truncated GLB5 file");
-            }
-        }
-    }
-
-    private static void writeFully(FileChannel channel, ByteBuffer source) throws IOException {
-        while (source.hasRemaining()) {
-            channel.write(source);
-        }
-    }
-
-    private static void atomicReplace(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -378,33 +327,33 @@ public final class BC5Cache {
         public final String modId;
         public final String modVersion;
         public final String path;
-        public final File file;
+        public final String file;
         public final long size;
         public final long modified;
 
-        public Source(String modId, String modVersion, String path, File file) {
+        public Source(String modId, String modVersion, String path, String file) {
             this.modId = modId == null ? "" : modId;
             this.modVersion = modVersion == null ? "" : modVersion;
             this.path = path;
             this.file = file;
-            this.size = file != null && file.isFile() ? file.length() : -1L;
-            this.modified = file != null && file.isFile() ? file.lastModified() : -1L;
+            long fileSize = -1L;
+            long fileModified = -1L;
+            try {
+                if (file != null && SandboxFileIO.isFile(file)) {
+                    fileSize = SandboxFileIO.length(file);
+                    fileModified = SandboxFileIO.lastModified(file);
+                }
+            } catch (IOException ignored) {
+            }
+            this.size = fileSize;
+            this.modified = fileModified;
         }
 
         public byte[] sha256() throws IOException {
-            if (file == null || !file.isFile()) {
+            if (file == null || !SandboxFileIO.isFile(file)) {
                 return fingerprint(modId + "\n" + modVersion + "\n" + path);
             }
-            final MessageDigest digest = BC5Cache.sha256();
-            try (FileChannel input = FileChannel.open(file.toPath(), StandardOpenOption.READ)) {
-                final ByteBuffer buffer = ByteBuffer.allocate(8192);
-                while (input.read(buffer) >= 0) {
-                    buffer.flip();
-                    digest.update(buffer);
-                    buffer.clear();
-                }
-            }
-            return digest.digest();
+            return digest(SandboxFileIO.readAllBytes(file));
         }
     }
 
@@ -413,21 +362,21 @@ public final class BC5Cache {
      * sibling-part/atomic-replace discipline as cache entries.
      */
     public static final class Index {
-        private final File file;
+        private final String file;
         private final Map<String, Record> records = new LinkedHashMap<>();
 
-        public Index(File cacheDirectory) throws IOException {
-            Files.createDirectories(cacheDirectory.toPath());
+        public Index(String cacheDirectory) throws IOException {
+            SandboxFileIO.createDirectories(cacheDirectory);
             cleanupParts(cacheDirectory);
-            file = new File(cacheDirectory, "index.json");
+            file = SandboxFileIO.child(cacheDirectory, "index.json");
             read();
         }
 
-        public byte[] validFingerprint(File cacheFile, Source source,
+        public byte[] validFingerprint(String cacheFile, Source source,
                 byte[] generationFingerprint, int mipPolicy) throws IOException {
             requireFingerprint(generationFingerprint);
-            final Record record = records.get(cacheFile.getName());
-            if (record == null || !cacheFile.isFile()
+            final Record record = records.get(SandboxFileIO.name(cacheFile));
+            if (record == null || !SandboxFileIO.isFile(cacheFile)
                     || record.schema != SCHEMA_VERSION
                     || record.abi != BC5Encoder.ABI_VERSION
                     || record.generationVersion != NORMAL_GENERATION_VERSION
@@ -455,7 +404,7 @@ public final class BC5Cache {
             return current;
         }
 
-        public void put(File cacheFile, Source source, byte[] sourceFingerprint,
+        public void put(String cacheFile, Source source, byte[] sourceFingerprint,
                 byte[] generationFingerprint, int width, int height, int mipPolicy)
                 throws IOException {
             requireFingerprint(sourceFingerprint);
@@ -476,23 +425,23 @@ public final class BC5Cache {
             record.height = height;
             record.mipPolicy = mipPolicy;
             record.generationFingerprint = hex(generationFingerprint);
-            records.put(cacheFile.getName(), record);
+            records.put(SandboxFileIO.name(cacheFile), record);
             write();
         }
 
-        public void remove(File cacheFile) throws IOException {
-            if (records.remove(cacheFile.getName()) != null) {
+        public void remove(String cacheFile) throws IOException {
+            if (records.remove(SandboxFileIO.name(cacheFile)) != null) {
                 write();
             }
         }
 
         private void read() throws IOException {
-            if (!file.isFile()) {
+            if (!SandboxFileIO.isFile(file)) {
                 return;
             }
             try {
-                final JSONObject root = new JSONObject(Files.readString(file.toPath(),
-                        StandardCharsets.UTF_8));
+                final JSONObject root = new JSONObject(new String(
+                        SandboxFileIO.readAllBytes(file), StandardCharsets.UTF_8));
                 if (root.optInt("schemaVersion", -1) != SCHEMA_VERSION) {
                     throw new JSONException("Unsupported BC5 index schema");
                 }
@@ -522,15 +471,8 @@ public final class BC5Cache {
                     entries.put(entry.getKey(), entry.getValue().toJson());
                 }
                 root.put("entries", entries);
-                final Path target = file.toPath();
-                final Path part = target.resolveSibling(target.getFileName() + ".part");
-                try (FileChannel output = FileChannel.open(part, StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                    final ByteBuffer data = StandardCharsets.UTF_8.encode(root.toString(2));
-                    writeFully(output, data);
-                    output.force(true);
-                }
-                atomicReplace(part, target);
+                SandboxFileIO.writeAtomic(file,
+                        root.toString(2).getBytes(StandardCharsets.UTF_8));
             } catch (JSONException e) {
                 throw new IOException("Could not serialize BC5 index", e);
             }

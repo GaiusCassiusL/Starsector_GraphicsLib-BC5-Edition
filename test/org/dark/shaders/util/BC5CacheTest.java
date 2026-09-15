@@ -51,12 +51,12 @@ public final class BC5CacheTest {
         final byte[] source = BC5Cache.fingerprint("source");
         final byte[] settings = BC5Cache.fingerprint("settings");
         final Path target = root.resolve("entry.bc5");
-        BC5Cache.write(target.toFile(),
+        BC5Cache.write(target.toString(),
                 new BC5Encoder.EncodedData(payload, width, height, mips), source, settings);
 
         check(Files.readAllBytes(target)[0] == 'G', "magic");
         check(!Files.exists(root.resolve("entry.bc5.part")), "part cleanup");
-        final BC5Cache.Entry loaded = BC5Cache.load(target.toFile(), source, settings);
+        final BC5Cache.Entry loaded = BC5Cache.load(target.toString(), source, settings);
         check(loaded.payload.isDirect(), "direct payload");
         check(loaded.width == width && loaded.height == height && loaded.mipCount == mips,
                 "metadata round trip");
@@ -76,7 +76,7 @@ public final class BC5CacheTest {
                 BC5Cache.MAX_DIMENSION + 1);
         mutateIntAndReject(root, valid, "invalid-mips", 20, Integer.MAX_VALUE);
         mutateLongAndReject(root, valid, "overflow-length", 88, Long.MAX_VALUE);
-        expectIOException(() -> BC5Cache.load(source.toFile(),
+        expectIOException(() -> BC5Cache.load(source.toString(),
                 BC5Cache.fingerprint("wrong"), BC5Cache.fingerprint("settings")));
 
         final Path shortHeader = root.resolve("short-header.bc5");
@@ -133,15 +133,15 @@ public final class BC5CacheTest {
         final Path entryB = cache.resolve("b.bc5");
         writeEntry(entryA, (byte) 3);
         writeEntry(entryB, (byte) 4);
-        final BC5Cache.Index index = new BC5Cache.Index(cache.toFile());
-        index.put(entryA.toFile(), sourceA, sourceA.sha256(), settings, 4, 4,
+        final BC5Cache.Index index = new BC5Cache.Index(cache.toString());
+        index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
-        index.put(entryB.toFile(), sourceB, sourceB.sha256(), settings, 4, 4,
+        index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
         final FileTime entryTime = Files.getLastModifiedTime(entryA);
         final FileTime indexTime = Files.getLastModifiedTime(cache.resolve("index.json"));
-        final BC5Cache.Index secondLaunch = new BC5Cache.Index(cache.toFile());
-        check(secondLaunch.validFingerprint(entryA.toFile(), source("source-a.png", sourcePathA),
+        final BC5Cache.Index secondLaunch = new BC5Cache.Index(cache.toString());
+        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "second launch cache hit");
         check(Files.getLastModifiedTime(entryA).equals(entryTime),
                 "second launch preserves cache timestamp");
@@ -151,19 +151,19 @@ public final class BC5CacheTest {
         Thread.sleep(5L);
         Files.writeString(sourcePathA, "same-a", StandardCharsets.UTF_8,
                 StandardOpenOption.TRUNCATE_EXISTING);
-        check(secondLaunch.validFingerprint(entryA.toFile(), source("source-a.png", sourcePathA),
+        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "metadata-only source change");
 
         Files.writeString(sourcePathA, "different-a", StandardCharsets.UTF_8,
                 StandardOpenOption.TRUNCATE_EXISTING);
-        check(secondLaunch.validFingerprint(entryA.toFile(), source("source-a.png", sourcePathA),
+        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) == null, "content invalidation");
-        check(secondLaunch.validFingerprint(entryB.toFile(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "other entry remains valid");
-        check(secondLaunch.validFingerprint(entryB.toFile(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 BC5Cache.fingerprint("changed-settings"), BC5Encoder.MIP_FULL_CHAIN) == null,
                 "generation settings invalidate entry");
-        check(secondLaunch.validFingerprint(entryB.toFile(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 settings, BC5Encoder.MIP_BASE_ONLY) == null, "mip policy invalidates entry");
         final Path png = root.resolve("cache").resolve("normal.png");
         Files.createDirectories(png.getParent());
@@ -180,7 +180,7 @@ public final class BC5CacheTest {
         final byte[] before = Files.readAllBytes(valid);
         Files.write(valid.resolveSibling("valid.bc5.part"), new byte[]{1, 2, 3});
         Files.write(cache.resolve("index.json.part"), new byte[]{4, 5});
-        new BC5Cache.Index(cache.toFile());
+        new BC5Cache.Index(cache.toString());
         check(Arrays.equals(before, Files.readAllBytes(valid)),
                 "interrupted write preserves last valid entry");
         check(!Files.exists(cache.resolve("valid.bc5.part")), "stale entry part cleanup");
@@ -233,11 +233,11 @@ public final class BC5CacheTest {
     }
 
     private static BC5Cache.Source source(String name, Path path) {
-        return new BC5Cache.Source("mod", "1", name, path.toFile());
+        return new BC5Cache.Source("mod", "1", name, path.toString());
     }
 
     private static BC5Cache.Entry load(Path path) throws IOException {
-        return BC5Cache.load(path.toFile(), BC5Cache.fingerprint("source"),
+        return BC5Cache.load(path.toString(), BC5Cache.fingerprint("source"),
                 BC5Cache.fingerprint("settings"));
     }
 
@@ -248,7 +248,7 @@ public final class BC5CacheTest {
             payload.put(fill);
         }
         payload.flip();
-        BC5Cache.write(target.toFile(), new BC5Encoder.EncodedData(payload, 4, 4, 3),
+        BC5Cache.write(target.toString(), new BC5Encoder.EncodedData(payload, 4, 4, 3),
                 BC5Cache.fingerprint("source"), BC5Cache.fingerprint("settings"));
     }
 
