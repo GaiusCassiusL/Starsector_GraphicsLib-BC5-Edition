@@ -2145,7 +2145,7 @@ public class TextureData {
         final String name = key.replaceAll("[\\\\/:*?\"<>|]", "__") + "___"
                 + type.name() + frameStr + "_normal";
         return format == NormalCacheFormat.BC5
-                ? BC5_CACHE_DIR + "/" + name + ".bc5"
+                ? BC5_CACHE_DIR + "/" + name + ".dds"
                 : CACHE_DIR + "/" + name + ".png";
     }
 
@@ -2200,15 +2200,15 @@ public class TextureData {
                 bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
                 source = resolveSource(spritePath);
                 bc5Index = getBC5Index(bc5Directory);
-                final byte[] sourceFingerprint = bc5Index.validFingerprint(bc5File,
+                final byte[] fileFingerprint = bc5Index.validFileFingerprint(bc5File,
                         source, BC5_GENERATION_FINGERPRINT, BC5Encoder.MIP_FULL_CHAIN);
-                if (sourceFingerprint != null) {
+                if (fileFingerprint != null) {
                     normalSprite = Global.getSettings().getSprite(spritePath);
                     if (normalSprite == null || normalSprite.getHeight() < 1) {
                         throw new IOException("Source sprite is unavailable");
                     }
                     final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(
-                            bc5File, sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                            bc5File, fileFingerprint);
                     final TextureEntry entry = new TextureEntry(normalSprite, filePath, 1f,
                             true, true, true, false, uploaded.textureId, TextureStorage.BC5,
                             true, uploaded.width, uploaded.height, uploaded.mipCount,
@@ -2426,13 +2426,14 @@ public class TextureData {
                 final byte[] sourceFingerprint = source.sha256();
                 final BC5Encoder.EncodedData encoded = encodeNormalMapBC5(normalRgbaData,
                         trueWidth, trueHeight);
-                BC5Cache.write(bc5File, encoded, sourceFingerprint,
+                final byte[] fileFingerprint = BC5Cache.write(bc5File, encoded,
+                        sourceFingerprint,
                         BC5_GENERATION_FINGERPRINT);
                 if (bc5Index == null) {
                     bc5Index = getBC5Index(bc5Directory);
                 }
                 bc5Index.put(bc5File, source, sourceFingerprint,
-                        BC5_GENERATION_FINGERPRINT, trueWidth, trueHeight,
+                        BC5_GENERATION_FINGERPRINT, fileFingerprint, trueWidth, trueHeight,
                         BC5Encoder.MIP_FULL_CHAIN);
                 final BC5Cache.UploadedTexture uploaded = BC5Cache.upload(encoded);
                 final TextureEntry entry = new TextureEntry(sprite, filePath, 1f, true,
@@ -2634,14 +2635,14 @@ public class TextureData {
             final String cacheFile = SandboxFileIO.child(graphicsLibPath, entry.spriteName);
             final BC5Cache.Index index = getBC5Index(
                     SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
-            final byte[] sourceFingerprint = index.validFingerprint(cacheFile,
+            final byte[] fileFingerprint = index.validFileFingerprint(cacheFile,
                     resolveSource(entry.sourceName), BC5_GENERATION_FINGERPRINT,
                     BC5Encoder.MIP_FULL_CHAIN);
-            if (sourceFingerprint == null) {
+            if (fileFingerprint == null) {
                 return false;
             }
             final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(cacheFile,
-                    sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                    fileFingerprint);
             entry.textureId = uploaded.textureId;
             entry.width = uploaded.width;
             entry.height = uploaded.height;

@@ -41,9 +41,9 @@ public final class BC5Benchmark {
         final ByteBuffer payload = ByteBuffer.allocateDirect(bc5Bytes);
         while (payload.hasRemaining()) payload.put((byte) 0);
         payload.flip();
-        final Path cache = output.resolve("benchmark.bc5");
+        final Path cache = output.resolve("benchmark.dds");
         final long bc5WriteStart = System.nanoTime();
-        BC5Cache.write(cache.toString(),
+        final byte[] fileFingerprint = BC5Cache.write(cache.toString(),
                 new BC5Encoder.EncodedData(payload, SIZE, SIZE, mips),
                 BC5Cache.fingerprint("benchmark-source"),
                 BC5Cache.fingerprint("benchmark-settings"));
@@ -51,8 +51,7 @@ public final class BC5Benchmark {
         long bc5ReadNanos = 0;
         for (int i = 0; i < ITERATIONS; i++) {
             final long start = System.nanoTime();
-            BC5Cache.load(cache.toString(), BC5Cache.fingerprint("benchmark-source"),
-                    BC5Cache.fingerprint("benchmark-settings"));
+            BC5Cache.load(cache.toString(), fileFingerprint);
             bc5ReadNanos += System.nanoTime() - start;
         }
         final long peakHeapDelta = Math.max(0, usedHeap() - heapBefore);
@@ -62,7 +61,7 @@ public final class BC5Benchmark {
                 + "  \"png_first_run_ms\": " + millis(pngFirstNanos) + ",\n"
                 + "  \"png_steady_state_mean_ms\": " + millis(pngSteadyNanos / ITERATIONS) + ",\n"
                 + "  \"png_disk_bytes\": " + png.length + ",\n"
-                + "  \"bc5_container_write_ms\": " + millis(bc5WriteNanos) + ",\n"
+                + "  \"bc5_dds_write_ms\": " + millis(bc5WriteNanos) + ",\n"
                 + "  \"bc5_steady_state_read_mean_ms\": " + millis(bc5ReadNanos / ITERATIONS) + ",\n"
                 + "  \"bc5_disk_bytes\": " + Files.size(cache) + ",\n"
                 + "  \"java_heap_delta_bytes\": " + peakHeapDelta + ",\n"

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
 import java.util.Arrays;
 
 public final class BC5CacheTest {
@@ -51,13 +52,23 @@ public final class BC5CacheTest {
         payload.flip();
         final byte[] source = BC5Cache.fingerprint("source");
         final byte[] settings = BC5Cache.fingerprint("settings");
-        final Path target = root.resolve("entry.bc5");
-        BC5Cache.write(target.toString(),
+        final Path target = root.resolve("entry.dds");
+        final byte[] fileFingerprint = BC5Cache.write(target.toString(),
                 new BC5Encoder.EncodedData(payload, width, height, mips), source, settings);
 
-        check(Files.readAllBytes(target)[0] == 'G', "magic");
-        check(!Files.exists(root.resolve("entry.bc5.part")), "part cleanup");
-        final BC5Cache.Entry loaded = BC5Cache.load(target.toString(), source, settings);
+        final byte[] dds = Files.readAllBytes(target);
+        final ByteBuffer header = ByteBuffer.wrap(dds).order(ByteOrder.LITTLE_ENDIAN);
+        check(dds[0] == 'D' && dds[1] == 'D' && dds[2] == 'S' && dds[3] == ' ',
+                "DDS magic");
+        check(header.getInt(4) == 124, "DDS header size");
+        check(header.getInt(76) == 32 && header.getInt(80) == 4,
+                "DDS pixel format");
+        check(header.getInt(84) == fourCC("DX10"), "DDS DX10 FourCC");
+        check(header.getInt(128) == 83, "DXGI_FORMAT_BC5_UNORM");
+        check(header.getInt(132) == 3 && header.getInt(140) == 1,
+                "DDS 2D single texture");
+        check(!Files.exists(root.resolve("entry.dds.part")), "part cleanup");
+        final BC5Cache.Entry loaded = BC5Cache.load(target.toString(), fileFingerprint);
         check(loaded.payload.isDirect(), "direct payload");
         check(loaded.width == width && loaded.height == height && loaded.mipCount == mips,
                 "metadata round trip");
@@ -67,30 +78,32 @@ public final class BC5CacheTest {
     private static void testHeaderValidation(Path root) throws Exception {
         expectIOException(() -> BC5Cache.validateLayout(-1, 1, 1));
 
-        final Path source = root.resolve("entry.bc5");
+        final Path source = root.resolve("entry.dds");
         final byte[] valid = Files.readAllBytes(source);
         mutateAndReject(root, valid, "magic", 0, (byte) 'X');
-        mutateIntAndReject(root, valid, "schema", 4, Integer.MAX_VALUE);
-        mutateIntAndReject(root, valid, "abi", 8, Integer.MAX_VALUE);
-        mutateIntAndReject(root, valid, "negative-width", 12, -1);
-        mutateIntAndReject(root, valid, "oversized-height", 16,
+        mutateIntAndReject(root, valid, "header-size", 4, Integer.MAX_VALUE);
+        mutateIntAndReject(root, valid, "flags", 8, 0);
+        mutateIntAndReject(root, valid, "negative-width", 16, -1);
+        mutateIntAndReject(root, valid, "oversized-height", 12,
                 BC5Cache.MAX_DIMENSION + 1);
-        mutateIntAndReject(root, valid, "invalid-mips", 20, Integer.MAX_VALUE);
-        mutateLongAndReject(root, valid, "overflow-length", 88, Long.MAX_VALUE);
+        mutateIntAndReject(root, valid, "invalid-mips", 28, Integer.MAX_VALUE);
+        mutateIntAndReject(root, valid, "fourcc", 84, fourCC("ATI2"));
+        mutateIntAndReject(root, valid, "dxgi-format", 128, 28);
+        mutateIntAndReject(root, valid, "array-size", 140, 2);
         expectIOException(() -> BC5Cache.load(source.toString(),
-                BC5Cache.fingerprint("wrong"), BC5Cache.fingerprint("settings")));
+                BC5Cache.fingerprint("wrong")));
 
-        final Path shortHeader = root.resolve("short-header.bc5");
+        final Path shortHeader = root.resolve("short-header.dds");
         Files.write(shortHeader, Arrays.copyOf(valid, BC5Cache.HEADER_SIZE - 1));
-        expectIOException(() -> load(shortHeader));
-        final Path truncated = root.resolve("truncated.bc5");
+        expectIOException(() -> load(shortHeader, BC5Cache.fingerprint("irrelevant")));
+        final Path truncated = root.resolve("truncated.dds");
         Files.write(truncated, Arrays.copyOf(valid, valid.length - 1));
-        expectIOException(() -> load(truncated));
+        expectIOException(() -> load(truncated, BC5Cache.fingerprint("irrelevant")));
         final byte[] bytes = valid.clone();
         bytes[bytes.length - 1] ^= 1;
-        final Path corrupt = root.resolve("corrupt.bc5");
+        final Path corrupt = root.resolve("corrupt.dds");
         Files.write(corrupt, bytes);
-        expectIOException(() -> load(corrupt));
+        expectIOException(() -> load(corrupt, BC5Cache.fingerprint("irrelevant")));
     }
 
     private static void testLayoutAndOverflow() throws Exception {
@@ -110,14 +123,14 @@ public final class BC5CacheTest {
     }
 
     private static void testAtomicReplacement(Path root) throws Exception {
-        final Path target = root.resolve("atomic.bc5");
+        final Path target = root.resolve("atomic.dds");
         writeEntry(target, (byte) 1);
         final byte[] first = Files.readAllBytes(target);
-        writeEntry(target, (byte) 2);
+        final byte[] secondFingerprint = writeEntry(target, (byte) 2);
         final byte[] second = Files.readAllBytes(target);
         check(!Arrays.equals(first, second), "atomic replacement changed payload");
-        check(!Files.exists(root.resolve("atomic.bc5.part")), "atomic part removed");
-        check(load(target).payload.get(0) == 2, "replacement is valid");
+        check(!Files.exists(root.resolve("atomic.dds.part")), "atomic part removed");
+        check(load(target, secondFingerprint).payload.get(0) == 2, "replacement is valid");
     }
 
     private static void testPersistenceAndSelectiveInvalidation(Path root) throws Exception {
@@ -130,23 +143,23 @@ public final class BC5CacheTest {
         final BC5Cache.Source sourceA = source("source-a.png", sourcePathA);
         final BC5Cache.Source sourceB = source("source-b.png", sourcePathB);
         final byte[] settings = BC5Cache.fingerprint("settings");
-        final Path entryA = cache.resolve("a.bc5");
-        final Path entryB = cache.resolve("b.bc5");
-        final Path entryC = cache.resolve("c.bc5");
-        writeEntry(entryA, (byte) 3);
-        writeEntry(entryB, (byte) 4);
-        writeEntry(entryC, (byte) 5);
+        final Path entryA = cache.resolve("a.dds");
+        final Path entryB = cache.resolve("b.dds");
+        final Path entryC = cache.resolve("c.dds");
+        final byte[] fileA = writeEntry(entryA, (byte) 3);
+        final byte[] fileB = writeEntry(entryB, (byte) 4);
+        final byte[] fileC = writeEntry(entryC, (byte) 5);
         final BC5Cache.Source resolvedSource = BC5Cache.Source.fromResolvedResource(
                 "source-c.png", new ByteArrayInputStream(
                         "same-c".getBytes(StandardCharsets.UTF_8)));
         final BC5Cache.Index index = new BC5Cache.Index(cache.toString());
         index.beginBatch();
-        index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, 4, 4,
+        index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, fileA, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
-        index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, 4, 4,
+        index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, fileB, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
-        index.put(entryC.toString(), resolvedSource, resolvedSource.sha256(), settings, 4, 4,
-                BC5Encoder.MIP_FULL_CHAIN);
+        index.put(entryC.toString(), resolvedSource, resolvedSource.sha256(), settings, fileC,
+                4, 4, BC5Encoder.MIP_FULL_CHAIN);
         check(!Files.exists(cache.resolve("index.json")),
                 "batch defers index persistence");
         index.endBatch();
@@ -155,7 +168,7 @@ public final class BC5CacheTest {
         final FileTime entryTime = Files.getLastModifiedTime(entryA);
         final FileTime indexTime = Files.getLastModifiedTime(cache.resolve("index.json"));
         final BC5Cache.Index secondLaunch = new BC5Cache.Index(cache.toString());
-        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
+        check(secondLaunch.validFileFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "second launch cache hit");
         check(Files.getLastModifiedTime(entryA).equals(entryTime),
                 "second launch preserves cache timestamp");
@@ -164,54 +177,54 @@ public final class BC5CacheTest {
         final BC5Cache.Source sameResolvedSource = BC5Cache.Source.fromResolvedResource(
                 "source-c.png", new ByteArrayInputStream(
                         "same-c".getBytes(StandardCharsets.UTF_8)));
-        check(secondLaunch.validFingerprint(entryC.toString(), sameResolvedSource,
+        check(secondLaunch.validFileFingerprint(entryC.toString(), sameResolvedSource,
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null,
                 "resolved resource cache hit");
         final BC5Cache.Source changedResolvedSource = BC5Cache.Source.fromResolvedResource(
                 "source-c.png", new ByteArrayInputStream(
                         "different-c".getBytes(StandardCharsets.UTF_8)));
-        check(secondLaunch.validFingerprint(entryC.toString(), changedResolvedSource,
+        check(secondLaunch.validFileFingerprint(entryC.toString(), changedResolvedSource,
                 settings, BC5Encoder.MIP_FULL_CHAIN) == null,
                 "resolved resource content invalidation");
 
         Thread.sleep(5L);
         Files.writeString(sourcePathA, "same-a", StandardCharsets.UTF_8,
                 StandardOpenOption.TRUNCATE_EXISTING);
-        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
+        check(secondLaunch.validFileFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "metadata-only source change");
 
         Files.writeString(sourcePathA, "different-a", StandardCharsets.UTF_8,
                 StandardOpenOption.TRUNCATE_EXISTING);
-        check(secondLaunch.validFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
+        check(secondLaunch.validFileFingerprint(entryA.toString(), source("source-a.png", sourcePathA),
                 settings, BC5Encoder.MIP_FULL_CHAIN) == null, "content invalidation");
-        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFileFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 settings, BC5Encoder.MIP_FULL_CHAIN) != null, "other entry remains valid");
-        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFileFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 BC5Cache.fingerprint("changed-settings"), BC5Encoder.MIP_FULL_CHAIN) == null,
                 "generation settings invalidate entry");
-        check(secondLaunch.validFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
+        check(secondLaunch.validFileFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 settings, BC5Encoder.MIP_BASE_ONLY) == null, "mip policy invalidates entry");
         final Path png = root.resolve("cache").resolve("normal.png");
         Files.createDirectories(png.getParent());
         Files.writeString(png, "png");
-        writeEntry(root.resolve("cache").resolve("bc5").resolve("normal.bc5"), (byte) 5);
+        writeEntry(root.resolve("cache").resolve("bc5").resolve("normal.dds"), (byte) 5);
         check(Files.exists(png), "BC5 generation preserves PNG cache");
     }
 
     private static void testInterruptedWriteAndStaleParts(Path root) throws Exception {
         final Path cache = root.resolve("interrupted");
         Files.createDirectories(cache);
-        final Path valid = cache.resolve("valid.bc5");
-        writeEntry(valid, (byte) 9);
+        final Path valid = cache.resolve("valid.dds");
+        final byte[] fileFingerprint = writeEntry(valid, (byte) 9);
         final byte[] before = Files.readAllBytes(valid);
-        Files.write(valid.resolveSibling("valid.bc5.part"), new byte[]{1, 2, 3});
+        Files.write(valid.resolveSibling("valid.dds.part"), new byte[]{1, 2, 3});
         Files.write(cache.resolve("index.json.part"), new byte[]{4, 5});
         new BC5Cache.Index(cache.toString());
         check(Arrays.equals(before, Files.readAllBytes(valid)),
                 "interrupted write preserves last valid entry");
-        check(!Files.exists(cache.resolve("valid.bc5.part")), "stale entry part cleanup");
+        check(!Files.exists(cache.resolve("valid.dds.part")), "stale entry part cleanup");
         check(!Files.exists(cache.resolve("index.json.part")), "stale index part cleanup");
-        load(valid);
+        load(valid, fileFingerprint);
     }
 
     private static void testPngFallback() {
@@ -262,19 +275,19 @@ public final class BC5CacheTest {
         return new BC5Cache.Source("mod", "1", name, path.toString());
     }
 
-    private static BC5Cache.Entry load(Path path) throws IOException {
-        return BC5Cache.load(path.toString(), BC5Cache.fingerprint("source"),
-                BC5Cache.fingerprint("settings"));
+    private static BC5Cache.Entry load(Path path, byte[] fileFingerprint) throws IOException {
+        return BC5Cache.load(path.toString(), fileFingerprint);
     }
 
-    private static void writeEntry(Path target, byte fill) throws IOException {
+    private static byte[] writeEntry(Path target, byte fill) throws IOException {
         final int size = Math.toIntExact(BC5Cache.validateLayout(4, 4, 3));
         final ByteBuffer payload = ByteBuffer.allocateDirect(size);
         while (payload.hasRemaining()) {
             payload.put(fill);
         }
         payload.flip();
-        BC5Cache.write(target.toString(), new BC5Encoder.EncodedData(payload, 4, 4, 3),
+        return BC5Cache.write(target.toString(),
+                new BC5Encoder.EncodedData(payload, 4, 4, 3),
                 BC5Cache.fingerprint("source"), BC5Cache.fingerprint("settings"));
     }
 
@@ -282,27 +295,27 @@ public final class BC5CacheTest {
             int offset, byte value) throws Exception {
         final byte[] bytes = valid.clone();
         bytes[offset] = value;
-        final Path file = root.resolve("invalid-" + name + ".bc5");
+        final Path file = root.resolve("invalid-" + name + ".dds");
         Files.write(file, bytes);
-        expectIOException(() -> load(file));
+        expectIOException(() -> load(file, sha256(bytes)));
     }
 
     private static void mutateIntAndReject(Path root, byte[] valid, String name,
             int offset, int value) throws Exception {
         final byte[] bytes = valid.clone();
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(offset, value);
-        final Path file = root.resolve("invalid-" + name + ".bc5");
+        final Path file = root.resolve("invalid-" + name + ".dds");
         Files.write(file, bytes);
-        expectIOException(() -> load(file));
+        expectIOException(() -> load(file, sha256(bytes)));
     }
 
-    private static void mutateLongAndReject(Path root, byte[] valid, String name,
-            int offset, long value) throws Exception {
-        final byte[] bytes = valid.clone();
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putLong(offset, value);
-        final Path file = root.resolve("invalid-" + name + ".bc5");
-        Files.write(file, bytes);
-        expectIOException(() -> load(file));
+    private static int fourCC(String value) {
+        return value.charAt(0) | value.charAt(1) << 8
+                | value.charAt(2) << 16 | value.charAt(3) << 24;
+    }
+
+    private static byte[] sha256(byte[] value) throws Exception {
+        return MessageDigest.getInstance("SHA-256").digest(value);
     }
 
     private static int decodeBc4(byte[] block, int offset, int pixel) {
