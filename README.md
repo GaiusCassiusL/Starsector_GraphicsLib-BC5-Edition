@@ -42,6 +42,12 @@ sprites, are never passed to Starsector's texture loader, and are not candidates
 VRAM Optimizer conversion. GraphicsLib owns their OpenGL texture IDs directly and
 does not alter Prepatcher or Fast Rendering hooks.
 
+Set `normalCacheMaxSizeMB` in `GRAPHICS_OPTIONS.ini` or LunaLib to cap BC5 cache disk
+usage; `0` leaves it unlimited. Entries beyond the limit use PNG so active cache
+files are never evicted from under unloaded textures. Completed generation passes
+remove stale, orphaned, and quarantined entries. Integrations can clear and
+immediately regenerate BC5 artifacts with `TextureData.clearGeneratedBC5Cache()`.
+
 ## BC5 validation
 
 `ant phase5-test` compiles production and test sources with `--release 17` and

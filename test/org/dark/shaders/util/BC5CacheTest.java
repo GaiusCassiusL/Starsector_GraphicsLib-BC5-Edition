@@ -20,6 +20,25 @@ public final class BC5CacheTest {
     private BC5CacheTest() {
     }
 
+    private static void testDegenerateSpriteAxes() {
+        check(TextureData.spriteAxisRatio(1, 0) == 0.5,
+                "single-pixel axis uses center ratio");
+        check(Double.isFinite(TextureData.spriteAxisRatio(2, 0)),
+                "multi-pixel axis ratio is finite");
+    }
+
+    private static void testResolvedSourceReuse() throws Exception {
+        final byte[] contents = "resolved".getBytes(StandardCharsets.UTF_8);
+        final BC5Cache.Source source = BC5Cache.Source.fromResolvedResource(
+                "resolved.png", new ByteArrayInputStream(contents));
+        check(Arrays.equals(contents, source.takeResolvedBytes()),
+                "resolved source bytes can be reused for decoding");
+        check(source.takeResolvedBytes() == null,
+                "resolved source bytes are released after reuse");
+        check(Arrays.equals(source.sha256(), MessageDigest.getInstance("SHA-256")
+                .digest(contents)), "resolved source fingerprint survives release");
+    }
+
     public static void main(String[] args) throws Exception {
         final Path root = Path.of("build", "phase3-test-work");
         deleteTree(root);
@@ -32,8 +51,11 @@ public final class BC5CacheTest {
             testAtomicReplacement(root);
             testPersistenceAndSelectiveInvalidation(root);
             testInterruptedWriteAndStaleParts(root);
+            testCacheMaintenance(root);
             testPngFallback();
             testSourceImageChannels();
+            testDegenerateSpriteAxes();
+            testResolvedSourceReuse();
             testFixedNativeVector();
             testVram();
         } finally {
@@ -217,6 +239,7 @@ public final class BC5CacheTest {
         check(secondLaunch.validFileFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 BC5Cache.fingerprint("changed-settings"), BC5Encoder.MIP_FULL_CHAIN) == null,
                 "generation settings invalidate entry");
+        check(!Files.exists(entryB), "invalid entry is removed before fallback");
         check(secondLaunch.validFileFingerprint(entryB.toString(), source("source-b.png", sourcePathB),
                 settings, BC5Encoder.MIP_BASE_ONLY) == null, "mip policy invalidates entry");
         final Path png = root.resolve("cache").resolve("normal.png");
@@ -240,6 +263,70 @@ public final class BC5CacheTest {
         check(!Files.exists(cache.resolve("valid.dds.part")), "stale entry part cleanup");
         check(!Files.exists(cache.resolve("index.json.part")), "stale index part cleanup");
         load(valid, fileFingerprint);
+    }
+
+    private static void testCacheMaintenance(Path root) throws Exception {
+        final Path cache = root.resolve("maintenance");
+        Files.createDirectories(cache);
+        final Path sourcePath = root.resolve("maintenance-source.png");
+        Files.writeString(sourcePath, "source", StandardCharsets.UTF_8);
+        final BC5Cache.Source source = source("maintenance-source.png", sourcePath);
+        final byte[] settings = BC5Cache.fingerprint("settings");
+        final Path kept = cache.resolve("kept.dds");
+        final Path stale = cache.resolve("stale.dds");
+        final byte[] keptFingerprint = writeEntry(kept, (byte) 1);
+        final byte[] staleFingerprint = writeEntry(stale, (byte) 2);
+        final BC5Cache.Index first = new BC5Cache.Index(cache.toString());
+        first.beginBatch();
+        first.put(kept.toString(), source, source.sha256(), settings, keptFingerprint,
+                4, 4, BC5Encoder.MIP_FULL_CHAIN);
+        first.put(stale.toString(), source, source.sha256(), settings, staleFingerprint,
+                4, 4, BC5Encoder.MIP_FULL_CHAIN);
+        first.endBatch();
+
+        final BC5Cache.Index second = new BC5Cache.Index(cache.toString());
+        second.beginBatch();
+        check(second.validFileFingerprint(kept.toString(), source(
+                "maintenance-source.png", sourcePath), settings,
+                BC5Encoder.MIP_FULL_CHAIN) != null, "maintenance marks cache hit");
+        second.endBatchAndPrune();
+        check(Files.exists(kept), "maintenance preserves active entry");
+        check(!Files.exists(stale), "maintenance prunes stale entry");
+
+        final Path orphan = cache.resolve("orphan.dds");
+        writeEntry(orphan, (byte) 3);
+        final BC5Cache.Index third = new BC5Cache.Index(cache.toString());
+        third.beginBatch(Files.size(kept) - 1L);
+        check(third.validFileFingerprint(kept.toString(), source(
+                "maintenance-source.png", sourcePath), settings,
+                BC5Encoder.MIP_FULL_CHAIN) == null,
+                "cache size limit rejects entry before runtime use");
+        third.endBatchAndPrune();
+        check(!Files.exists(kept), "rejected cache entry is removed");
+        check(!Files.exists(orphan), "maintenance removes orphan entry");
+
+        final Path outside = root.resolve("outside.dds");
+        writeEntry(outside, (byte) 4);
+        final Path indexed = cache.resolve("indexed.dds");
+        final byte[] indexedFingerprint = writeEntry(indexed, (byte) 5);
+        final BC5Cache.Index safe = new BC5Cache.Index(cache.toString());
+        safe.beginBatch();
+        safe.put(indexed.toString(), source, source.sha256(), settings, indexedFingerprint,
+                4, 4, BC5Encoder.MIP_FULL_CHAIN);
+        safe.endBatch();
+        final Path indexFile = cache.resolve("index.json");
+        Files.writeString(indexFile, Files.readString(indexFile)
+                .replace("\"indexed.dds\"", "\"../outside.dds\""));
+        final BC5Cache.Index corrupted = new BC5Cache.Index(cache.toString());
+        corrupted.beginBatch();
+        corrupted.endBatchAndPrune();
+        check(Files.exists(outside), "invalid index key cannot delete outside cache");
+
+        final Path invalid = cache.resolve("bad.dds.invalid");
+        Files.writeString(invalid, "bad");
+        BC5Cache.clear(cache.toString());
+        check(!Files.exists(invalid) && !Files.exists(cache.resolve("index.json")),
+                "cache clear removes generated artifacts");
     }
 
     private static void testPngFallback() {

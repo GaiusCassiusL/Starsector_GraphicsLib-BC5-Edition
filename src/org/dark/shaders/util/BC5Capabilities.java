@@ -13,24 +13,55 @@ public final class BC5Capabilities {
     private static boolean available;
     private static String unavailableReason;
     private static boolean warned;
+    private static boolean selectionLogged;
 
     private BC5Capabilities() {
     }
 
     public static NormalCacheFormat select(NormalCacheFormat requested) {
         if (requested == null || requested == NormalCacheFormat.PNG) {
+            logSelection(requested == null ? NormalCacheFormat.PNG : requested,
+                    NormalCacheFormat.PNG, null);
             return NormalCacheFormat.PNG;
         }
         final boolean nativeAvailable = isAvailable();
         if (nativeAvailable) {
-            return selectAvailable(requested, true);
+            logSelection(requested, NormalCacheFormat.BC5, null);
+            return NormalCacheFormat.BC5;
         }
-        if (requested == NormalCacheFormat.BC5 && !warned) {
+        if (!warned) {
             warned = true;
-            Global.getLogger(BC5Capabilities.class).log(Level.WARN,
+            Global.getLogger(BC5Capabilities.class).log(
+                    requested == NormalCacheFormat.BC5 ? Level.WARN : Level.INFO,
                     "BC5 normal cache unavailable (" + unavailableReason + "); using PNG.");
         }
+        logSelection(requested, NormalCacheFormat.PNG, unavailableReason);
         return NormalCacheFormat.PNG;
+    }
+
+    public static synchronized void disableForSession(String reason) {
+        checked = true;
+        available = false;
+        unavailableReason = reason == null || reason.isEmpty()
+                ? "native encoder failed during cache generation" : reason;
+        if (!warned) {
+            warned = true;
+            Global.getLogger(BC5Capabilities.class).log(Level.WARN,
+                    "Disabling BC5 normal cache for this launch (" + unavailableReason
+                    + "); using PNG.");
+        }
+    }
+
+    private static void logSelection(NormalCacheFormat requested,
+            NormalCacheFormat selected, String reason) {
+        if (selectionLogged) {
+            return;
+        }
+        selectionLogged = true;
+        final String detail = reason == null ? "" : " (" + reason + ")";
+        Global.getLogger(BC5Capabilities.class).log(Level.INFO,
+                "Normal cache format: requested " + requested + ", selected " + selected
+                + detail + ".");
     }
 
     static NormalCacheFormat selectAvailable(NormalCacheFormat requested,

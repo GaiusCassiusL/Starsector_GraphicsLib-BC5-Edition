@@ -58,6 +58,7 @@ public class GraphicsLibSettings {
     private static boolean enableNormal = false;
     private static boolean autoGenNormals = false;
     private static NormalCacheFormat normalCacheFormat = NormalCacheFormat.AUTO;
+    private static int normalCacheMaxSizeMB = 0;
     private static boolean optimizeNormals = false;
     private static boolean loadSurface = false;
     private static float specularIntensity = 2.5f;
@@ -103,6 +104,7 @@ public class GraphicsLibSettings {
         toggleKey = settings.getInt("toggleKey");
         reloadKey = settings.getInt("reloadKey");
         normalCacheFormat = parseNormalCacheFormat(settings.getString("normalCacheFormat"));
+        normalCacheMaxSizeMB = Math.max(0, settings.optInt("normalCacheMaxSizeMB", 0));
         if (enableShaders) {
             aaCompatMode = settings.getBoolean("aaCompatMode");
             use64BitBuffer = settings.getBoolean("use64BitBuffer");
@@ -199,6 +201,7 @@ public class GraphicsLibSettings {
             enableNormal = enableNormal();
             autoGenNormals = autoGenNormals();
             normalCacheFormat = normalCacheFormat();
+            normalCacheMaxSizeMB = normalCacheMaxSizeMB();
             loadSurface = loadSurface();
             specularIntensity = specularIntensity();
             specularHardness = specularHardness();
@@ -274,6 +277,7 @@ public class GraphicsLibSettings {
         final boolean enableNormalPrev = previous.enableNormal;
         final boolean autoGenNormalsPrev = previous.autoGenNormals;
         final NormalCacheFormat normalCacheFormatPrev = previous.normalCacheFormat;
+        final int normalCacheMaxSizeMBPrev = previous.normalCacheMaxSizeMB;
         final boolean loadSurfacePrev = previous.loadSurface;
         final float specularIntensityPrev = previous.specularIntensity;
         final float specularHardnessPrev = previous.specularHardness;
@@ -297,6 +301,7 @@ public class GraphicsLibSettings {
         enableNormal = enableNormal();
         autoGenNormals = autoGenNormals();
         normalCacheFormat = normalCacheFormat();
+        normalCacheMaxSizeMB = normalCacheMaxSizeMB();
         loadSurface = loadSurface();
         specularIntensity = specularIntensity();
         specularHardness = specularHardness();
@@ -354,6 +359,7 @@ public class GraphicsLibSettings {
                 || (specularIntensityPrev != specularIntensity) || (specularHardnessPrev != specularHardness));
         final boolean refreshTextures = (enableLights != enableLightsPrev) || (preloadAllMaps != preloadAllMapsPrev) || (loadMaterial != loadMaterialPrev)
                 || (enableNormalPrev != enableNormal) || (autoGenNormals != autoGenNormalsPrev) || (normalCacheFormat != normalCacheFormatPrev)
+                || (normalCacheMaxSizeMB != normalCacheMaxSizeMBPrev)
                 || (loadSurface != loadSurfacePrev);
         if ((enableLightsPrev && !enableLights) || reloadLights) {
             Global.getLogger(GraphicsLibSettings.class).log(Level.INFO, "Unloading lights shader and Threat map textures");
@@ -380,6 +386,7 @@ public class GraphicsLibSettings {
         if (refreshTextures) {
             Global.getLogger(GraphicsLibSettings.class).log(Level.INFO, "Refreshing map textures");
             if ((normalCacheFormat != normalCacheFormatPrev)
+                    || (normalCacheMaxSizeMB != normalCacheMaxSizeMBPrev)
                     || (autoGenNormals != autoGenNormalsPrev)
                     || (enableNormalPrev != enableNormal)) {
                 TextureData.resetGeneratedNormalTextures();
@@ -644,6 +651,13 @@ public class GraphicsLibSettings {
             return parseNormalCacheFormat(LunaSettings.getString("shaderLib", "normalCacheFormat"));
         }
         return normalCacheFormat;
+    }
+
+    public static int normalCacheMaxSizeMB() {
+        if (useLunaLib) {
+            return Math.max(0, LunaSettings.getInt("shaderLib", "normalCacheMaxSizeMB"));
+        }
+        return normalCacheMaxSizeMB;
     }
 
     private static NormalCacheFormat parseNormalCacheFormat(String value) {
@@ -912,6 +926,7 @@ public class GraphicsLibSettings {
         private final boolean enableNormal = GraphicsLibSettings.enableNormal;
         private final boolean autoGenNormals = GraphicsLibSettings.autoGenNormals;
         private final NormalCacheFormat normalCacheFormat = GraphicsLibSettings.normalCacheFormat;
+        private final int normalCacheMaxSizeMB = GraphicsLibSettings.normalCacheMaxSizeMB;
         private final boolean loadSurface = GraphicsLibSettings.loadSurface;
         private final float specularIntensity = GraphicsLibSettings.specularIntensity;
         private final float specularHardness = GraphicsLibSettings.specularHardness;
