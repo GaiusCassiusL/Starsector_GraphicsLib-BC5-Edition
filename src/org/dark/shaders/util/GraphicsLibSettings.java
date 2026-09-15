@@ -57,7 +57,7 @@ public class GraphicsLibSettings {
     private static float bloomIntensity = 0.5f;
     private static boolean enableNormal = false;
     private static boolean autoGenNormals = false;
-    private static NormalCacheFormat normalCacheFormat = NormalCacheFormat.PNG;
+    private static NormalCacheFormat normalCacheFormat = NormalCacheFormat.AUTO;
     private static boolean optimizeNormals = false;
     private static boolean loadSurface = false;
     private static float specularIntensity = 2.5f;

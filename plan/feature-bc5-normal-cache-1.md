@@ -16,7 +16,7 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 
 ## 1. Requirements & Constraints
 
-- **REQ-001**: Add `normalCacheFormat` to `src/GRAPHICS_OPTIONS.ini` and LunaLib configuration with accepted values `PNG`, `BC5`, and `AUTO`. Preserve `PNG` as the release-default value for the first release.
+- **REQ-001**: Add `normalCacheFormat` to `src/GRAPHICS_OPTIONS.ini` and LunaLib configuration with accepted values `PNG`, `BC5`, and `AUTO`. Use `AUTO` as the release default so supported systems use BC5 and unsupported systems safely fall back to PNG.
 - **REQ-002**: In `BC5` mode, compress the in-memory auto-generated normal-map buffer directly to BC5 without writing an intermediate PNG.
 - **REQ-003**: Persist BC5 payloads under `cache/bc5/` and reuse valid payloads on subsequent launches.
 - **REQ-004**: Invalidate one cache entry only when its source fingerprint, GraphicsLib cache schema, normal-generation algorithm version, encoder version, dimensions, or mip policy changes.
