@@ -1,9 +1,7 @@
 package org.dark.shaders.util;
 
 import com.fs.starfarer.api.Global;
-import java.io.File;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import java.io.IOException;
 import java.util.Locale;
 import org.apache.log4j.Level;
 import org.lwjgl.opengl.ContextCapabilities;
@@ -11,7 +9,6 @@ import org.lwjgl.opengl.GLContext;
 
 public final class BC5Capabilities {
 
-    private static final String ENCODER_CLASS = "org.dark.shaders.util.BC5Encoder";
     private static boolean checked;
     private static boolean available;
     private static String unavailableReason;
@@ -56,15 +53,20 @@ public final class BC5Capabilities {
     }
 
     private static boolean checkAvailability() {
-        final File nativeLibrary = getPackagedNativeLibrary();
+        final String nativeLibrary = getPackagedNativeLibrary();
         if (nativeLibrary == null) {
             if (unavailableReason == null) {
                 unavailableReason = "unsupported operating system or architecture";
             }
             return false;
         }
-        if (!nativeLibrary.isFile()) {
-            unavailableReason = "packaged native library is not installed";
+        try {
+            if (!SandboxFileIO.isFile(nativeLibrary)) {
+                unavailableReason = "packaged native library is not installed";
+                return false;
+            }
+        } catch (IOException | RuntimeException e) {
+            unavailableReason = "packaged native library could not be inspected";
             return false;
         }
 
@@ -81,32 +83,23 @@ public final class BC5Capabilities {
         }
 
         try {
-            final Class<?> encoder = Class.forName(ENCODER_CLASS, true,
-                    BC5Capabilities.class.getClassLoader());
-            final Method load = encoder.getDeclaredMethod("loadNativeLibrary", File.class);
-            final Method selfTest = encoder.getDeclaredMethod("selfTest");
-            if (!Boolean.TRUE.equals(load.invoke(null, nativeLibrary.getCanonicalFile()))) {
-                final Method getLastError = encoder.getDeclaredMethod("getLastError");
-                unavailableReason = String.valueOf(getLastError.invoke(null));
+            if (!BC5Encoder.loadNativeLibrary(nativeLibrary)) {
+                unavailableReason = BC5Encoder.getLastError();
                 return false;
             }
-            if (!Boolean.TRUE.equals(selfTest.invoke(null))) {
+            if (!BC5Encoder.selfTest()) {
                 unavailableReason = "native encoder self-test failed";
                 return false;
             }
             unavailableReason = null;
             return true;
-        } catch (ClassNotFoundException | NoSuchMethodException e) {
-            unavailableReason = "native encoder support is not installed";
-        } catch (InvocationTargetException e) {
-            unavailableReason = "native encoder initialization failed";
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException | java.io.IOException e) {
+        } catch (LinkageError | RuntimeException e) {
             unavailableReason = "native encoder could not be initialized";
         }
         return false;
     }
 
-    private static File getPackagedNativeLibrary() {
+    private static String getPackagedNativeLibrary() {
         final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         final String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         if (!arch.equals("amd64") && !arch.equals("x86_64")) {
@@ -115,17 +108,17 @@ public final class BC5Capabilities {
 
         final String relativePath;
         if (os.startsWith("windows")) {
-            relativePath = "native" + File.separator + "windows-x86_64" + File.separator + "graphicslib_bc5.dll";
+            relativePath = "native/windows-x86_64/graphicslib_bc5.dll";
         } else if (os.startsWith("linux")) {
-            relativePath = "native" + File.separator + "linux-x86_64" + File.separator + "libgraphicslib_bc5.so";
+            relativePath = "native/linux-x86_64/libgraphicslib_bc5.so";
         } else {
             return null;
         }
 
         try {
             final String modPath = Global.getSettings().getModManager().getModSpec("shaderLib").getPath();
-            return new File(modPath, relativePath).getCanonicalFile();
-        } catch (RuntimeException | java.io.IOException e) {
+            return SandboxFileIO.child(modPath, relativePath);
+        } catch (RuntimeException | IOException e) {
             unavailableReason = "GraphicsLib installation path is unavailable";
             return null;
         }

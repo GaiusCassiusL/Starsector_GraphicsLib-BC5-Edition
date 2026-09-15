@@ -22,8 +22,8 @@ import com.fs.starfarer.api.util.Misc.WeaponSkinType;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.RenderedImage;
-import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -84,6 +84,9 @@ public class TextureData {
     private static final Map<String, String> baseHullIdToHullStyle = new HashMap<>(1000);
     private static final Map<String, Integer> weaponIdToAnimFrames = new HashMap<>(1000);
     private static final Set<String> allHullStyles = new LinkedHashSet<>();
+    private static BC5Cache.Index bc5CacheIndex;
+    private static String bc5CacheIndexDirectory;
+    private static final Map<String, BC5Cache.Source> bc5SourceCache = new HashMap<>(1000);
 
     private static int wastedBytesTotal = 0;
     private static final Set<String> consideredSprites = new HashSet<>(1000);
@@ -876,15 +879,21 @@ public class TextureData {
             return;
         }
 
-        String modVersionData = Global.getSettings().getGameVersion();
+        String modVersionData = Global.getSettings().getGameVersion()
+                + "|normalGeneration=" + BC5Cache.NORMAL_GENERATION_VERSION
+                + "|cacheFormat=PNG|pngInvalidation=1";
         final List<ModSpecAPI> mods = Global.getSettings().getModManager().getEnabledModsCopy();
         for (ModSpecAPI mod : mods) {
             modVersionData += mod.getId() + mod.getVersion();
         }
         final int modVersionHash = modVersionData.hashCode();
+        final NormalCacheFormat selectedFormat = BC5Capabilities.select(
+                GraphicsLibSettings.normalCacheFormat());
 
         invalidateCache = true;
-        if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && Global.getSettings().fileExistsInCommon(CACHE_HASH_FILE)) {
+        if (selectedFormat == NormalCacheFormat.PNG
+                && GraphicsLibSettings.autoGenNormals() && isLoadNormal()
+                && Global.getSettings().fileExistsInCommon(CACHE_HASH_FILE)) {
             int prevModVersionHash = 0;
             try {
                 prevModVersionHash = Integer.decode(Global.getSettings().readTextFileFromCommon(CACHE_HASH_FILE));
@@ -913,13 +922,40 @@ public class TextureData {
             }
         }
         if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && !everPerformedAutoGen) {
-            autoGenMissingNormalMapsInner(true);
+            BC5Cache.Index index = null;
             try {
-                Global.getSettings().writeTextFileToCommon(CACHE_HASH_FILE, "" + modVersionHash);
+                if (selectedFormat == NormalCacheFormat.BC5) {
+                    final String graphicsLibPath = Global.getSettings().getModManager()
+                            .getModSpec("shaderLib").getPath();
+                    index = getBC5Index(SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
+                    index.beginBatch();
+                }
+                autoGenMissingNormalMapsInner(true);
             } catch (IOException e) {
-                Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to write " + CACHE_HASH_FILE + ": " + e.getMessage());
+                Global.getLogger(TextureData.class).log(Level.WARN,
+                        "Could not initialize BC5 cache index; using per-entry persistence: "
+                        + e.getMessage());
+                autoGenMissingNormalMapsInner(true);
+            } finally {
+                if (index != null) {
+                    try {
+                        index.endBatch();
+                    } catch (IOException e) {
+                        Global.getLogger(TextureData.class).log(Level.ERROR,
+                                "Failed to persist BC5 cache index: " + e.getMessage());
+                    }
+                }
             }
-            invalidateCache = false;
+            if (selectedFormat == NormalCacheFormat.PNG) {
+                try {
+                    Global.getSettings().writeTextFileToCommon(CACHE_HASH_FILE,
+                            "" + modVersionHash);
+                    invalidateCache = false;
+                } catch (IOException e) {
+                    Global.getLogger(TextureData.class).log(Level.ERROR,
+                            "Failed to write " + CACHE_HASH_FILE + ": " + e.getMessage());
+                }
+            }
             everPerformedAutoGen = true;
         }
 
@@ -2118,7 +2154,7 @@ public class TextureData {
         final String name = key.replaceAll("[\\\\/:*?\"<>|]", "__") + "___"
                 + type.name() + frameStr + "_normal";
         return format == NormalCacheFormat.BC5
-                ? BC5_CACHE_DIR + "/" + name + ".bc5"
+                ? BC5_CACHE_DIR + "/" + name + ".dds"
                 : CACHE_DIR + "/" + name + ".png";
     }
 
@@ -2140,12 +2176,19 @@ public class TextureData {
      * @since 1.11.0
      */
     public static SpriteAPI autoGenNormalMap(String spritePath, String key, ObjectType type, int frame) {
-        final TextureEntry entry = autoGenNormalEntry(spritePath, key, type, frame);
+        final TextureEntry entry = autoGenNormalEntry(spritePath, key, type, frame,
+                NormalCacheFormat.PNG);
         return entry == null ? null : entry.sprite;
     }
 
     private static TextureEntry autoGenNormalEntry(String spritePath, String key,
             ObjectType type, int frame) {
+        return autoGenNormalEntry(spritePath, key, type, frame,
+                BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat()));
+    }
+
+    private static TextureEntry autoGenNormalEntry(String spritePath, String key,
+            ObjectType type, int frame, NormalCacheFormat format) {
         if (!isLoadNormal() || !GraphicsLibSettings.autoGenNormals()) {
             return null;
         }
@@ -2157,28 +2200,30 @@ public class TextureData {
             frameStr = "";
         }
 
-        NormalCacheFormat format = BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat());
         String filePath = filePathForCache(key, type, frame, format);
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();
-        final File bc5Directory = new File(graphicsLibPath, BC5_CACHE_DIR);
-        final File bc5File = new File(graphicsLibPath, filePath);
-        final BC5Cache.Source source = resolveSource(spritePath);
+        String bc5Directory = null;
+        String bc5File = null;
+        BC5Cache.Source source = null;
         BC5Cache.Index bc5Index = null;
 
         SpriteAPI normalSprite;
         if (format == NormalCacheFormat.BC5) {
             try {
-                bc5Index = new BC5Cache.Index(bc5Directory);
-                final byte[] sourceFingerprint = bc5Index.validFingerprint(bc5File,
+                bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
+                bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
+                source = resolveSource(spritePath);
+                bc5Index = getBC5Index(bc5Directory);
+                final byte[] fileFingerprint = bc5Index.validFileFingerprint(bc5File,
                         source, BC5_GENERATION_FINGERPRINT, BC5Encoder.MIP_FULL_CHAIN);
-                if (sourceFingerprint != null) {
+                if (fileFingerprint != null) {
                     normalSprite = Global.getSettings().getSprite(spritePath);
                     if (normalSprite == null || normalSprite.getHeight() < 1) {
                         throw new IOException("Source sprite is unavailable");
                     }
                     final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(
-                            bc5File, sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                            bc5File, fileFingerprint);
                     final TextureEntry entry = new TextureEntry(normalSprite, filePath, 1f,
                             true, true, true, false, uploaded.textureId, TextureStorage.BC5,
                             true, uploaded.width, uploaded.height, uploaded.mipCount,
@@ -2188,7 +2233,9 @@ public class TextureData {
                     return entry;
                 }
             } catch (IOException | RuntimeException e) {
-                BC5Cache.quarantine(bc5File);
+                if (bc5File != null) {
+                    BC5Cache.quarantine(bc5File);
+                }
                 try {
                     if (bc5Index != null) {
                         bc5Index.remove(bc5File);
@@ -2231,37 +2278,38 @@ public class TextureData {
         final Class<?> fileClass;
         final Class<?> imageIoClass;
         final MethodHandle filePathConstructor;
+        final MethodHandle imageioRead;
         final MethodHandle imageioWrite;
 
         try {
             fileClass = Class.forName("java.io.File", false, Class.class.getClassLoader());
             imageIoClass = Class.forName("javax.imageio.ImageIO", true, Class.class.getClassLoader());
             filePathConstructor = MethodHandles.lookup().findConstructor(fileClass, MethodType.methodType(void.class, String.class, String.class));
+            imageioRead = MethodHandles.lookup().findStatic(imageIoClass, "read",
+                    MethodType.methodType(BufferedImage.class, InputStream.class));
             imageioWrite = MethodHandles.lookup().findStatic(imageIoClass, "write", MethodType.methodType(boolean.class, RenderedImage.class, String.class, fileClass));
         } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException e) {
             Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to reflect when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
         }
 
-        final int prevBoundTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        sprite.bindTexture();
-        final int texWidth = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
-        final int texHeight = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
-        if (texWidth < 1 || texHeight < 1 || texWidth > BC5Cache.MAX_DIMENSION
-                || texHeight > BC5Cache.MAX_DIMENSION
-                || (long) texWidth * texHeight * 4L > Integer.MAX_VALUE) {
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevBoundTex);
+        final BufferedImage sourceImage;
+        try (InputStream input = Global.getSettings().openStream(spritePath)) {
+            sourceImage = (BufferedImage) imageioRead.invoke(input);
+        } catch (Throwable e) {
             Global.getLogger(TextureData.class).log(Level.ERROR,
-                    "Invalid source texture dimensions for " + spritePath);
+                    "Failed to read source image when generating normal map for " + key
+                    + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
         }
-        final int texSize = Math.toIntExact((long) texWidth * texHeight * 4L);
-        final ByteBuffer texBuffer = ByteBuffer.allocateDirect(texSize);
-        GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, texBuffer);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevBoundTex);
-
-        final int trueWidth = Math.round(texWidth * sprite.getTextureWidth());
-        final int trueHeight = Math.round(texHeight * sprite.getTextureHeight());
+        if (sourceImage == null) {
+            Global.getLogger(TextureData.class).log(Level.ERROR,
+                    "Unsupported source image when generating normal map for " + key
+                    + " (" + type.name() + frameStr + "): " + spritePath);
+            return null;
+        }
+        final int trueWidth = sourceImage.getWidth();
+        final int trueHeight = sourceImage.getHeight();
         if (trueWidth < 1 || trueHeight < 1 || trueWidth > BC5Cache.MAX_DIMENSION
                 || trueHeight > BC5Cache.MAX_DIMENSION
                 || (long) trueWidth * trueHeight * 4L > Integer.MAX_VALUE) {
@@ -2270,36 +2318,25 @@ public class TextureData {
             return null;
         }
         final int trueSize = Math.toIntExact((long) trueWidth * trueHeight * 4L);
-        final int yDiff = texHeight - trueHeight;
         double avgLuminosity = 0.0;
         double pixelWeight = 0.0;
-        final byte pixel[] = new byte[4];
+        final ByteBuffer sourceRgbaData = imageToRgba(sourceImage);
         final ByteBuffer normalRgbaData = ByteBuffer.allocateDirect(trueSize);
         final double heightMap[][] = new double[trueWidth][trueHeight];
-        for (int y = (texHeight - 1); y >= 0; y--) {
-            for (int x = 0; x < texWidth; x++) {
-                pixel[0] = texBuffer.get();
-                pixel[1] = texBuffer.get();
-                pixel[2] = texBuffer.get();
-                pixel[3] = texBuffer.get();
-                if (x >= trueWidth) {
-                    continue;
-                }
-                if (y < yDiff) {
-                    continue;
-                }
+        for (int y = 0; y < trueHeight; y++) {
+            for (int x = 0; x < trueWidth; x++) {
+                final int idx = (x + (y * trueWidth)) * 4;
+                final int alphaByte = sourceRgbaData.get(idx + 3) & 0xff;
+                normalRgbaData.put(idx + 3, (byte) alphaByte);
 
-                final int idx = (x + ((y - yDiff) * trueWidth)) * 4;
-                normalRgbaData.put(idx + 3, pixel[3]); // Alpha
-
-                final double alpha = ((pixel[3] < 0) ? (pixel[3] + 256) : pixel[3]) / 255.0;
-                final double red = (((pixel[0] < 0) ? (pixel[0] + 256) : pixel[0]) / 255.0) * alpha;
-                final double green = (((pixel[1] < 0) ? (pixel[1] + 256) : pixel[1]) / 255.0) * alpha;
-                final double blue = (((pixel[2] < 0) ? (pixel[2] + 256) : pixel[2]) / 255.0) * alpha;
+                final double alpha = alphaByte / 255.0;
+                final double red = ((sourceRgbaData.get(idx) & 0xff) / 255.0) * alpha;
+                final double green = ((sourceRgbaData.get(idx + 1) & 0xff) / 255.0) * alpha;
+                final double blue = ((sourceRgbaData.get(idx + 2) & 0xff) / 255.0) * alpha;
 
                 /* Luminosity = Height; quick and dirty */
-                heightMap[x][y - yDiff] = Math.max(0.0, Math.min(1.0, Math.sqrt((0.299 * red * red) + (0.587 * green * green) + (0.114 * blue * blue))));
-                avgLuminosity += heightMap[x][y - yDiff];
+                heightMap[x][y] = Math.max(0.0, Math.min(1.0, Math.sqrt((0.299 * red * red) + (0.587 * green * green) + (0.114 * blue * blue))));
+                avgLuminosity += heightMap[x][y];
                 pixelWeight += alpha;
             }
         }
@@ -2394,16 +2431,16 @@ public class TextureData {
                 final byte[] sourceFingerprint = source.sha256();
                 final BC5Encoder.EncodedData encoded = encodeNormalMapBC5(normalRgbaData,
                         trueWidth, trueHeight);
-                BC5Cache.write(bc5File, encoded, sourceFingerprint,
+                final byte[] fileFingerprint = BC5Cache.write(bc5File, encoded,
+                        sourceFingerprint,
                         BC5_GENERATION_FINGERPRINT);
                 if (bc5Index == null) {
-                    bc5Index = new BC5Cache.Index(bc5Directory);
+                    bc5Index = getBC5Index(bc5Directory);
                 }
                 bc5Index.put(bc5File, source, sourceFingerprint,
-                        BC5_GENERATION_FINGERPRINT, trueWidth, trueHeight,
+                        BC5_GENERATION_FINGERPRINT, fileFingerprint, trueWidth, trueHeight,
                         BC5Encoder.MIP_FULL_CHAIN);
-                final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(bc5File,
-                        sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                final BC5Cache.UploadedTexture uploaded = BC5Cache.upload(encoded);
                 final TextureEntry entry = new TextureEntry(sprite, filePath, 1f, true,
                         true, true, false, uploaded.textureId, TextureStorage.BC5, true,
                         uploaded.width, uploaded.height, uploaded.mipCount,
@@ -2415,7 +2452,9 @@ public class TextureData {
                         + filePath + "\"");
                 return entry;
             } catch (BC5Encoder.EncodingException | IOException | RuntimeException e) {
-                BC5Cache.quarantine(bc5File);
+                if (bc5File != null) {
+                    BC5Cache.quarantine(bc5File);
+                }
                 Global.getLogger(TextureData.class).log(Level.WARN,
                         "BC5 cache generation failed for \"" + spritePath
                         + "\"; using PNG: " + e.getMessage());
@@ -2567,33 +2606,28 @@ public class TextureData {
                 BC5Encoder.MIP_FULL_CHAIN);
     }
 
-    private static BC5Cache.Source resolveSource(String spritePath) {
-        final List<ModSpecAPI> mods = Global.getSettings().getModManager().getEnabledModsCopy();
-        for (int i = mods.size() - 1; i >= 0; i--) {
-            final ModSpecAPI mod = mods.get(i);
-            try {
-                final File root = new File(mod.getPath()).getCanonicalFile();
-                final File candidate = new File(root, spritePath).getCanonicalFile();
-                if (candidate.toPath().startsWith(root.toPath()) && candidate.isFile()) {
-                    return new BC5Cache.Source(mod.getId(), String.valueOf(mod.getVersion()),
-                            spritePath.replace('\\', '/'), candidate);
-                }
-            } catch (IOException | RuntimeException ignored) {
-            }
+    private static BC5Cache.Source resolveSource(String spritePath) throws IOException {
+        final String normalizedPath = spritePath.replace('\\', '/');
+        final BC5Cache.Source cached = bc5SourceCache.get(normalizedPath);
+        if (cached != null) {
+            return cached;
         }
-        try {
-            final File modRoot = new File(Global.getSettings().getModManager()
-                    .getModSpec("shaderLib").getPath()).getCanonicalFile();
-            final File gameRoot = modRoot.getParentFile().getParentFile().getCanonicalFile();
-            final File candidate = new File(gameRoot, spritePath).getCanonicalFile();
-            if (candidate.toPath().startsWith(gameRoot.toPath()) && candidate.isFile()) {
-                return new BC5Cache.Source("starsector",
-                        Global.getSettings().getGameVersion(),
-                        spritePath.replace('\\', '/'), candidate);
-            }
-        } catch (IOException | RuntimeException ignored) {
+        final BC5Cache.Source source;
+        try (InputStream input = Global.getSettings().openStream(normalizedPath)) {
+            source = BC5Cache.Source.fromResolvedResource(normalizedPath, input);
         }
-        return new BC5Cache.Source("", "", spritePath.replace('\\', '/'), null);
+        bc5SourceCache.put(normalizedPath, source);
+        return source;
+    }
+
+    private static BC5Cache.Index getBC5Index(String directory) throws IOException {
+        final String canonicalDirectory = SandboxFileIO.canonical(directory);
+        if (bc5CacheIndex == null
+                || !canonicalDirectory.equals(bc5CacheIndexDirectory)) {
+            bc5CacheIndex = new BC5Cache.Index(canonicalDirectory);
+            bc5CacheIndexDirectory = canonicalDirectory;
+        }
+        return bc5CacheIndex;
     }
 
     private static boolean loadBC5Entry(TextureEntry entry) {
@@ -2602,18 +2636,18 @@ public class TextureData {
         }
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();
-        final File cacheFile = new File(graphicsLibPath, entry.spriteName);
         try {
-            final BC5Cache.Index index = new BC5Cache.Index(
-                    new File(graphicsLibPath, BC5_CACHE_DIR));
-            final byte[] sourceFingerprint = index.validFingerprint(cacheFile,
+            final String cacheFile = SandboxFileIO.child(graphicsLibPath, entry.spriteName);
+            final BC5Cache.Index index = getBC5Index(
+                    SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
+            final byte[] fileFingerprint = index.validFileFingerprint(cacheFile,
                     resolveSource(entry.sourceName), BC5_GENERATION_FINGERPRINT,
                     BC5Encoder.MIP_FULL_CHAIN);
-            if (sourceFingerprint == null) {
+            if (fileFingerprint == null) {
                 return false;
             }
             final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(cacheFile,
-                    sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                    fileFingerprint);
             entry.textureId = uploaded.textureId;
             entry.width = uploaded.width;
             entry.height = uploaded.height;
@@ -2659,6 +2693,22 @@ public class TextureData {
             abgr[index + 3] = rgba.get(index);
         }
         return image;
+    }
+
+    static ByteBuffer imageToRgba(BufferedImage image) {
+        final int width = image.getWidth();
+        final int height = image.getHeight();
+        final int[] argb = image.getRGB(0, 0, width, height, null, 0, width);
+        final ByteBuffer rgba = ByteBuffer.allocateDirect(
+                Math.toIntExact((long) width * height * 4L));
+        for (int pixel = 0; pixel < argb.length; ++pixel) {
+            final int index = pixel * 4;
+            rgba.put(index, (byte) (argb[pixel] >>> 16));
+            rgba.put(index + 1, (byte) (argb[pixel] >>> 8));
+            rgba.put(index + 2, (byte) argb[pixel]);
+            rgba.put(index + 3, (byte) (argb[pixel] >>> 24));
+        }
+        return rgba;
     }
 
     private static void heightMapToNormalMap(double heightMap[][], ByteBuffer normalRgbaData) {

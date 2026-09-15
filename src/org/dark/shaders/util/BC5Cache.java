@@ -1,21 +1,13 @@
 package org.dark.shaders.util;
 
 import java.io.EOFException;
-import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -28,16 +20,31 @@ import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 
 /**
- * Private GLB5 cache container and per-entry validation index.
+ * Standards-compliant BC5 DDS cache and per-entry validation index.
  */
 public final class BC5Cache {
 
-    public static final int SCHEMA_VERSION = 1;
-    public static final int NORMAL_GENERATION_VERSION = 1;
-    public static final int HEADER_SIZE = 128;
+    public static final int SCHEMA_VERSION = 2;
+    public static final int NORMAL_GENERATION_VERSION = 3;
+    public static final int HEADER_SIZE = 148;
     public static final int MAX_DIMENSION = 16384;
-    private static final byte[] MAGIC = new byte[]{'G', 'L', 'B', '5'};
     private static final int FINGERPRINT_SIZE = 32;
+    private static final int DDS_MAGIC = fourCC("DDS ");
+    private static final int DDS_HEADER_SIZE = 124;
+    private static final int DDS_PIXEL_FORMAT_SIZE = 32;
+    private static final int DDSD_CAPS = 0x1;
+    private static final int DDSD_HEIGHT = 0x2;
+    private static final int DDSD_WIDTH = 0x4;
+    private static final int DDSD_PIXELFORMAT = 0x1000;
+    private static final int DDSD_MIPMAPCOUNT = 0x20000;
+    private static final int DDSD_LINEARSIZE = 0x80000;
+    private static final int DDPF_FOURCC = 0x4;
+    private static final int DDSCAPS_COMPLEX = 0x8;
+    private static final int DDSCAPS_TEXTURE = 0x1000;
+    private static final int DDSCAPS_MIPMAP = 0x400000;
+    private static final int FOURCC_DX10 = fourCC("DX10");
+    private static final int DXGI_FORMAT_BC5_UNORM = 83;
+    private static final int D3D10_RESOURCE_DIMENSION_TEXTURE2D = 3;
 
     private BC5Cache() {
     }
@@ -46,7 +53,7 @@ public final class BC5Cache {
         return digest(value.getBytes(StandardCharsets.UTF_8));
     }
 
-    public static void write(File target, BC5Encoder.EncodedData encoded,
+    public static byte[] write(String target, BC5Encoder.EncodedData encoded,
             byte[] sourceFingerprint, byte[] generationFingerprint) throws IOException {
         requireFingerprint(sourceFingerprint);
         requireFingerprint(generationFingerprint);
@@ -55,113 +62,153 @@ public final class BC5Cache {
             throw new IOException("BC5 encoder returned an invalid payload");
         }
 
-        final Path finalPath = target.toPath();
-        final Path parent = finalPath.getParent();
+        final String parent = SandboxFileIO.parent(target);
         if (parent == null) {
             throw new IOException("Cache entry has no parent directory");
         }
-        Files.createDirectories(parent);
-        final Path partPath = finalPath.resolveSibling(finalPath.getFileName() + ".part");
         final ByteBuffer payload = encoded.data.slice();
-        final byte[] payloadHash = digest(payload.duplicate());
-        final ByteBuffer header = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-        header.put(MAGIC);
-        header.putInt(SCHEMA_VERSION);
-        header.putInt(BC5Encoder.ABI_VERSION);
-        header.putInt(encoded.width);
-        header.putInt(encoded.height);
-        header.putInt(encoded.mipCount);
-        header.put(sourceFingerprint);
-        header.put(generationFingerprint);
-        header.putLong(expectedSize);
-        header.put(payloadHash);
-        header.flip();
-
-        try {
-            try (FileChannel output = FileChannel.open(partPath, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                writeFully(output, header);
-                writeFully(output, payload);
-                output.force(true);
-            }
-            load(partPath.toFile(), sourceFingerprint, generationFingerprint);
-            atomicReplace(partPath, finalPath);
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(partPath);
-            throw e;
+        final ByteBuffer fileData = ByteBuffer.allocate(
+                Math.toIntExact(Math.addExact((long) HEADER_SIZE, expectedSize)))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        fileData.putInt(DDS_MAGIC);
+        fileData.putInt(DDS_HEADER_SIZE);
+        fileData.putInt(DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT
+                | DDSD_LINEARSIZE | (encoded.mipCount > 1 ? DDSD_MIPMAPCOUNT : 0));
+        fileData.putInt(encoded.height);
+        fileData.putInt(encoded.width);
+        fileData.putInt(Math.toIntExact(mipSize(encoded.width, encoded.height)));
+        fileData.putInt(0);
+        fileData.putInt(encoded.mipCount);
+        for (int i = 0; i < 11; i++) {
+            fileData.putInt(0);
         }
+        fileData.putInt(DDS_PIXEL_FORMAT_SIZE);
+        fileData.putInt(DDPF_FOURCC);
+        fileData.putInt(FOURCC_DX10);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(DDSCAPS_TEXTURE | (encoded.mipCount > 1
+                ? DDSCAPS_COMPLEX | DDSCAPS_MIPMAP : 0));
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(0);
+        fileData.putInt(DXGI_FORMAT_BC5_UNORM);
+        fileData.putInt(D3D10_RESOURCE_DIMENSION_TEXTURE2D);
+        fileData.putInt(0);
+        fileData.putInt(1);
+        fileData.putInt(0);
+        fileData.put(payload);
+        final byte[] bytes = fileData.array();
+        final byte[] fileFingerprint = digest(bytes);
+        SandboxFileIO.writeAtomic(target, bytes);
+        return fileFingerprint;
     }
 
-    public static Entry load(File file, byte[] expectedSourceFingerprint,
-            byte[] expectedGenerationFingerprint) throws IOException {
-        requireFingerprint(expectedSourceFingerprint);
-        requireFingerprint(expectedGenerationFingerprint);
-        final Path path = file.toPath();
-        final long fileSize = Files.size(path);
+    public static Entry load(String file, byte[] expectedFileFingerprint) throws IOException {
+        requireFingerprint(expectedFileFingerprint);
+        final byte[] fileBytes = SandboxFileIO.readAllBytes(file);
+        final long fileSize = fileBytes.length;
         if (fileSize < HEADER_SIZE) {
-            throw new EOFException("Truncated GLB5 header");
+            throw new EOFException("Truncated DDS header");
+        }
+        if (!MessageDigest.isEqual(expectedFileFingerprint, digest(fileBytes))) {
+            throw new IOException("DDS file checksum mismatch");
         }
 
-        final ByteBuffer header = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-        try (FileChannel input = FileChannel.open(path, StandardOpenOption.READ)) {
-            readFully(input, header);
-            header.flip();
-            final byte[] magic = new byte[MAGIC.length];
-            header.get(magic);
-            if (!Arrays.equals(MAGIC, magic)) {
-                throw new IOException("Invalid GLB5 magic");
+        final ByteBuffer header = ByteBuffer.wrap(fileBytes, 0, HEADER_SIZE)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        try {
+            if (header.getInt() != DDS_MAGIC || header.getInt() != DDS_HEADER_SIZE) {
+                throw new IOException("Invalid DDS header");
             }
-            final int schema = header.getInt();
-            final int abi = header.getInt();
-            final int width = header.getInt();
+            final int flags = header.getInt();
             final int height = header.getInt();
+            final int width = header.getInt();
+            final int linearSize = header.getInt();
+            header.getInt();
             final int mipCount = header.getInt();
-            final byte[] sourceFingerprint = new byte[FINGERPRINT_SIZE];
-            final byte[] generationFingerprint = new byte[FINGERPRINT_SIZE];
-            header.get(sourceFingerprint);
-            header.get(generationFingerprint);
-            final long payloadLength = header.getLong();
-            final byte[] payloadHash = new byte[FINGERPRINT_SIZE];
-            header.get(payloadHash);
+            header.position(header.position() + 11 * Integer.BYTES);
+            final int pixelFormatSize = header.getInt();
+            final int pixelFormatFlags = header.getInt();
+            final int fourCC = header.getInt();
+            header.position(header.position() + 5 * Integer.BYTES);
+            final int caps = header.getInt();
+            final int caps2 = header.getInt();
+            final int caps3 = header.getInt();
+            final int caps4 = header.getInt();
+            final int reserved2 = header.getInt();
+            final int dxgiFormat = header.getInt();
+            final int resourceDimension = header.getInt();
+            final int miscFlag = header.getInt();
+            final int arraySize = header.getInt();
+            final int miscFlags2 = header.getInt();
 
-            if (schema != SCHEMA_VERSION || abi != BC5Encoder.ABI_VERSION) {
-                throw new IOException("Unsupported GLB5 schema or encoder ABI");
+            final int requiredFlags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH
+                    | DDSD_PIXELFORMAT | DDSD_LINEARSIZE;
+            if ((flags & requiredFlags) != requiredFlags
+                    || (mipCount > 1 && (flags & DDSD_MIPMAPCOUNT) == 0)
+                    || pixelFormatSize != DDS_PIXEL_FORMAT_SIZE
+                    || pixelFormatFlags != DDPF_FOURCC
+                    || fourCC != FOURCC_DX10
+                    || (caps & DDSCAPS_TEXTURE) == 0
+                    || (mipCount > 1
+                    && (caps & (DDSCAPS_COMPLEX | DDSCAPS_MIPMAP))
+                    != (DDSCAPS_COMPLEX | DDSCAPS_MIPMAP))
+                    || caps2 != 0 || caps3 != 0 || caps4 != 0 || reserved2 != 0
+                    || dxgiFormat != DXGI_FORMAT_BC5_UNORM
+                    || resourceDimension != D3D10_RESOURCE_DIMENSION_TEXTURE2D
+                    || miscFlag != 0 || arraySize != 1 || miscFlags2 != 0) {
+                throw new IOException("DDS is not a BC5 UNORM 2D texture");
             }
             final long calculatedLength = validateLayout(width, height, mipCount);
-            if (payloadLength != calculatedLength
-                    || fileSize != Math.addExact((long) HEADER_SIZE, payloadLength)
-                    || payloadLength > Integer.MAX_VALUE) {
-                throw new IOException("Invalid GLB5 payload length");
-            }
-            if (!MessageDigest.isEqual(sourceFingerprint, expectedSourceFingerprint)
-                    || !MessageDigest.isEqual(generationFingerprint, expectedGenerationFingerprint)) {
-                throw new IOException("Stale GLB5 fingerprints");
+            if (linearSize != Math.toIntExact(mipSize(width, height))
+                    || fileSize != Math.addExact((long) HEADER_SIZE, calculatedLength)) {
+                throw new IOException("Invalid DDS payload length");
             }
 
             final ByteBuffer payload;
             try {
-                payload = ByteBuffer.allocateDirect(Math.toIntExact(payloadLength));
+                payload = ByteBuffer.allocateDirect(Math.toIntExact(calculatedLength));
             } catch (ArithmeticException | OutOfMemoryError e) {
-                throw new IOException("GLB5 payload is too large", e);
+                throw new IOException("DDS payload is too large", e);
             }
-            readFully(input, payload);
+            payload.put(fileBytes, HEADER_SIZE, Math.toIntExact(calculatedLength));
             payload.flip();
-            if (!MessageDigest.isEqual(payloadHash, digest(payload.duplicate()))) {
-                throw new IOException("GLB5 payload checksum mismatch");
-            }
             return new Entry(width, height, mipCount, payload);
         } catch (ArithmeticException e) {
-            throw new IOException("GLB5 size arithmetic overflow", e);
+            throw new IOException("DDS size arithmetic overflow", e);
         }
     }
 
-    public static UploadedTexture loadAndUpload(File file, byte[] sourceFingerprint,
-            byte[] generationFingerprint) throws IOException {
+    public static UploadedTexture loadAndUpload(String file, byte[] fileFingerprint)
+            throws IOException {
+        try {
+            return upload(load(file, fileFingerprint));
+        } catch (IOException | RuntimeException e) {
+            quarantine(file);
+            throw e;
+        }
+    }
+
+    public static UploadedTexture upload(BC5Encoder.EncodedData encoded) throws IOException {
+        final long expectedSize = validateLayout(encoded.width, encoded.height, encoded.mipCount);
+        if (encoded.data == null || !encoded.data.isDirect()
+                || encoded.data.remaining() != expectedSize) {
+            throw new IOException("BC5 encoder returned an invalid payload");
+        }
+        return upload(new Entry(encoded.width, encoded.height, encoded.mipCount,
+                encoded.data.duplicate()));
+    }
+
+    private static UploadedTexture upload(Entry entry) throws IOException {
         int texture = 0;
         int previousTexture = 0;
         boolean restoreBinding = false;
         try {
-            final Entry entry = load(file, sourceFingerprint, generationFingerprint);
             previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             restoreBinding = true;
             for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
@@ -209,7 +256,6 @@ public final class BC5Cache {
                 } catch (RuntimeException ignored) {
                 }
             }
-            quarantine(file);
             throw e;
         } finally {
             if (restoreBinding) {
@@ -223,11 +269,11 @@ public final class BC5Cache {
 
     public static long validateLayout(int width, int height, int mipCount) throws IOException {
         if (width < 1 || height < 1 || width > MAX_DIMENSION || height > MAX_DIMENSION) {
-            throw new IOException("Invalid GLB5 dimensions");
+            throw new IOException("Invalid DDS dimensions");
         }
         final int maximumMips = 32 - Integer.numberOfLeadingZeros(Math.max(width, height));
         if (mipCount < 1 || mipCount > maximumMips) {
-            throw new IOException("Invalid GLB5 mip count");
+            throw new IOException("Invalid DDS mip count");
         }
         long total = 0;
         int mipWidth = width;
@@ -239,34 +285,27 @@ public final class BC5Cache {
                 mipHeight = Math.max(1, mipHeight / 2);
             }
         } catch (ArithmeticException e) {
-            throw new IOException("GLB5 size arithmetic overflow", e);
+            throw new IOException("DDS size arithmetic overflow", e);
         }
         if (total > Integer.MAX_VALUE) {
-            throw new IOException("GLB5 payload exceeds direct-buffer limit");
+            throw new IOException("DDS payload exceeds direct-buffer limit");
         }
         return total;
     }
 
-    public static void cleanupParts(File directory) throws IOException {
-        final Path path = directory.toPath();
-        if (!Files.isDirectory(path)) {
-            return;
-        }
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(path, "*.part")) {
-            for (Path file : files) {
-                Files.deleteIfExists(file);
+    public static void cleanupParts(String directory) throws IOException {
+        for (String file : SandboxFileIO.list(directory)) {
+            if (SandboxFileIO.name(file).endsWith(".part")) {
+                SandboxFileIO.deleteIfExists(file);
             }
         }
     }
 
-    public static void quarantine(File file) {
-        final Path source = file.toPath();
-        if (!Files.exists(source)) {
-            return;
-        }
-        final Path invalid = source.resolveSibling(source.getFileName() + ".invalid");
+    public static void quarantine(String file) {
         try {
-            Files.move(source, invalid, StandardCopyOption.REPLACE_EXISTING);
+            if (SandboxFileIO.exists(file)) {
+                SandboxFileIO.move(file, file + ".invalid", true);
+            }
         } catch (IOException ignored) {
             // A bad cache entry will simply fail validation again if it cannot be renamed.
         }
@@ -275,6 +314,14 @@ public final class BC5Cache {
     private static long mipSize(int width, int height) {
         return Math.multiplyExact(Math.multiplyExact((width + 3L) / 4L,
                 (height + 3L) / 4L), 16L);
+    }
+
+    private static int fourCC(String value) {
+        if (value.length() != 4) {
+            throw new IllegalArgumentException("FourCC must contain four characters");
+        }
+        return value.charAt(0) | value.charAt(1) << 8
+                | value.charAt(2) << 16 | value.charAt(3) << 24;
     }
 
     private static void requireFingerprint(byte[] fingerprint) {
@@ -293,34 +340,23 @@ public final class BC5Cache {
         return sha256().digest(data);
     }
 
+    private static byte[] digest(InputStream data) throws IOException {
+        final MessageDigest digest = sha256();
+        final byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = data.read(buffer)) >= 0) {
+            if (read > 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return digest.digest();
+    }
+
     private static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
-        }
-    }
-
-    private static void readFully(FileChannel channel, ByteBuffer target) throws IOException {
-        while (target.hasRemaining()) {
-            if (channel.read(target) < 0) {
-                throw new EOFException("Truncated GLB5 file");
-            }
-        }
-    }
-
-    private static void writeFully(FileChannel channel, ByteBuffer source) throws IOException {
-        while (source.hasRemaining()) {
-            channel.write(source);
-        }
-    }
-
-    private static void atomicReplace(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -378,33 +414,47 @@ public final class BC5Cache {
         public final String modId;
         public final String modVersion;
         public final String path;
-        public final File file;
+        public final String file;
         public final long size;
         public final long modified;
+        private final byte[] knownSha256;
 
-        public Source(String modId, String modVersion, String path, File file) {
+        public Source(String modId, String modVersion, String path, String file) {
+            this(modId, modVersion, path, file, null);
+        }
+
+        private Source(String modId, String modVersion, String path, String file,
+                byte[] knownSha256) {
             this.modId = modId == null ? "" : modId;
             this.modVersion = modVersion == null ? "" : modVersion;
             this.path = path;
             this.file = file;
-            this.size = file != null && file.isFile() ? file.length() : -1L;
-            this.modified = file != null && file.isFile() ? file.lastModified() : -1L;
+            this.knownSha256 = knownSha256 == null ? null : knownSha256.clone();
+            long fileSize = -1L;
+            long fileModified = -1L;
+            try {
+                if (file != null && SandboxFileIO.isFile(file)) {
+                    fileSize = SandboxFileIO.length(file);
+                    fileModified = SandboxFileIO.lastModified(file);
+                }
+            } catch (IOException ignored) {
+            }
+            this.size = fileSize;
+            this.modified = fileModified;
+        }
+
+        static Source fromResolvedResource(String path, InputStream input) throws IOException {
+            return new Source("", "", path, null, digest(input));
         }
 
         public byte[] sha256() throws IOException {
-            if (file == null || !file.isFile()) {
+            if (knownSha256 != null) {
+                return knownSha256.clone();
+            }
+            if (file == null || !SandboxFileIO.isFile(file)) {
                 return fingerprint(modId + "\n" + modVersion + "\n" + path);
             }
-            final MessageDigest digest = BC5Cache.sha256();
-            try (FileChannel input = FileChannel.open(file.toPath(), StandardOpenOption.READ)) {
-                final ByteBuffer buffer = ByteBuffer.allocate(8192);
-                while (input.read(buffer) >= 0) {
-                    buffer.flip();
-                    digest.update(buffer);
-                    buffer.clear();
-                }
-            }
-            return digest.digest();
+            return digest(SandboxFileIO.readAllBytes(file));
         }
     }
 
@@ -413,21 +463,23 @@ public final class BC5Cache {
      * sibling-part/atomic-replace discipline as cache entries.
      */
     public static final class Index {
-        private final File file;
+        private final String file;
         private final Map<String, Record> records = new LinkedHashMap<>();
+        private boolean deferWrites;
+        private boolean dirty;
 
-        public Index(File cacheDirectory) throws IOException {
-            Files.createDirectories(cacheDirectory.toPath());
+        public Index(String cacheDirectory) throws IOException {
+            SandboxFileIO.createDirectories(cacheDirectory);
             cleanupParts(cacheDirectory);
-            file = new File(cacheDirectory, "index.json");
+            file = SandboxFileIO.child(cacheDirectory, "index.json");
             read();
         }
 
-        public byte[] validFingerprint(File cacheFile, Source source,
+        public byte[] validFileFingerprint(String cacheFile, Source source,
                 byte[] generationFingerprint, int mipPolicy) throws IOException {
             requireFingerprint(generationFingerprint);
-            final Record record = records.get(cacheFile.getName());
-            if (record == null || !cacheFile.isFile()
+            final Record record = records.get(SandboxFileIO.name(cacheFile));
+            if (record == null || !SandboxFileIO.isFile(cacheFile)
                     || record.schema != SCHEMA_VERSION
                     || record.abi != BC5Encoder.ABI_VERSION
                     || record.generationVersion != NORMAL_GENERATION_VERSION
@@ -442,8 +494,10 @@ public final class BC5Cache {
                     record.mipPolicy == BC5Encoder.MIP_FULL_CHAIN
                             ? 32 - Integer.numberOfLeadingZeros(
                                     Math.max(record.width, record.height)) : 1);
-            if (record.sourceSize == source.size && record.sourceModified == source.modified) {
-                return unhex(record.sourceSha256);
+            if (source.size >= 0L && source.modified >= 0L
+                    && record.sourceSize == source.size
+                    && record.sourceModified == source.modified) {
+                return unhex(record.fileSha256);
             }
             final byte[] current = source.sha256();
             if (!MessageDigest.isEqual(current, unhex(record.sourceSha256))) {
@@ -451,15 +505,16 @@ public final class BC5Cache {
             }
             record.sourceSize = source.size;
             record.sourceModified = source.modified;
-            write();
-            return current;
+            changed();
+            return unhex(record.fileSha256);
         }
 
-        public void put(File cacheFile, Source source, byte[] sourceFingerprint,
-                byte[] generationFingerprint, int width, int height, int mipPolicy)
-                throws IOException {
+        public void put(String cacheFile, Source source, byte[] sourceFingerprint,
+                byte[] generationFingerprint, byte[] fileFingerprint, int width, int height,
+                int mipPolicy) throws IOException {
             requireFingerprint(sourceFingerprint);
             requireFingerprint(generationFingerprint);
+            requireFingerprint(fileFingerprint);
             validateLayout(width, height, mipPolicy == BC5Encoder.MIP_FULL_CHAIN
                     ? 32 - Integer.numberOfLeadingZeros(Math.max(width, height)) : 1);
             final Record record = new Record();
@@ -469,6 +524,7 @@ public final class BC5Cache {
             record.sourceSize = source.size;
             record.sourceModified = source.modified;
             record.sourceSha256 = hex(sourceFingerprint);
+            record.fileSha256 = hex(fileFingerprint);
             record.schema = SCHEMA_VERSION;
             record.abi = BC5Encoder.ABI_VERSION;
             record.generationVersion = NORMAL_GENERATION_VERSION;
@@ -476,23 +532,46 @@ public final class BC5Cache {
             record.height = height;
             record.mipPolicy = mipPolicy;
             record.generationFingerprint = hex(generationFingerprint);
-            records.put(cacheFile.getName(), record);
-            write();
+            records.put(SandboxFileIO.name(cacheFile), record);
+            changed();
         }
 
-        public void remove(File cacheFile) throws IOException {
-            if (records.remove(cacheFile.getName()) != null) {
+        public void remove(String cacheFile) throws IOException {
+            if (records.remove(SandboxFileIO.name(cacheFile)) != null) {
+                changed();
+            }
+        }
+
+        public void beginBatch() {
+            deferWrites = true;
+        }
+
+        public void endBatch() throws IOException {
+            deferWrites = false;
+            flush();
+        }
+
+        public void flush() throws IOException {
+            if (dirty) {
                 write();
+                dirty = false;
+            }
+        }
+
+        private void changed() throws IOException {
+            dirty = true;
+            if (!deferWrites) {
+                flush();
             }
         }
 
         private void read() throws IOException {
-            if (!file.isFile()) {
+            if (!SandboxFileIO.isFile(file)) {
                 return;
             }
             try {
-                final JSONObject root = new JSONObject(Files.readString(file.toPath(),
-                        StandardCharsets.UTF_8));
+                final JSONObject root = new JSONObject(new String(
+                        SandboxFileIO.readAllBytes(file), StandardCharsets.UTF_8));
                 if (root.optInt("schemaVersion", -1) != SCHEMA_VERSION) {
                     throw new JSONException("Unsupported BC5 index schema");
                 }
@@ -522,15 +601,8 @@ public final class BC5Cache {
                     entries.put(entry.getKey(), entry.getValue().toJson());
                 }
                 root.put("entries", entries);
-                final Path target = file.toPath();
-                final Path part = target.resolveSibling(target.getFileName() + ".part");
-                try (FileChannel output = FileChannel.open(part, StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                    final ByteBuffer data = StandardCharsets.UTF_8.encode(root.toString(2));
-                    writeFully(output, data);
-                    output.force(true);
-                }
-                atomicReplace(part, target);
+                SandboxFileIO.writeAtomic(file,
+                        root.toString(2).getBytes(StandardCharsets.UTF_8));
             } catch (JSONException e) {
                 throw new IOException("Could not serialize BC5 index", e);
             }
@@ -544,6 +616,7 @@ public final class BC5Cache {
         private long sourceSize;
         private long sourceModified;
         private String sourceSha256;
+        private String fileSha256;
         private int schema;
         private int abi;
         private int generationVersion;
@@ -560,6 +633,7 @@ public final class BC5Cache {
             record.sourceSize = json.getLong("sourceSize");
             record.sourceModified = json.getLong("sourceModified");
             record.sourceSha256 = json.getString("sourceSha256");
+            record.fileSha256 = json.getString("fileSha256");
             record.schema = json.getInt("schemaVersion");
             record.abi = json.getInt("encoderAbiVersion");
             record.generationVersion = json.getInt("normalGenerationVersion");
@@ -578,6 +652,7 @@ public final class BC5Cache {
             json.put("sourceSize", sourceSize);
             json.put("sourceModified", sourceModified);
             json.put("sourceSha256", sourceSha256);
+            json.put("fileSha256", fileSha256);
             json.put("schemaVersion", schema);
             json.put("encoderAbiVersion", abi);
             json.put("normalGenerationVersion", generationVersion);

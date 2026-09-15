@@ -16,7 +16,7 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 
 ## 1. Requirements & Constraints
 
-- **REQ-001**: Add `normalCacheFormat` to `src/GRAPHICS_OPTIONS.ini` and LunaLib configuration with accepted values `PNG`, `BC5`, and `AUTO`. Preserve `PNG` as the release-default value for the first release.
+- **REQ-001**: Add `normalCacheFormat` to `src/GRAPHICS_OPTIONS.ini` and LunaLib configuration with accepted values `PNG`, `BC5`, and `AUTO`. Use `AUTO` as the release default so supported systems use BC5 and unsupported systems safely fall back to PNG.
 - **REQ-002**: In `BC5` mode, compress the in-memory auto-generated normal-map buffer directly to BC5 without writing an intermediate PNG.
 - **REQ-003**: Persist BC5 payloads under `cache/bc5/` and reuse valid payloads on subsequent launches.
 - **REQ-004**: Invalidate one cache entry only when its source fingerprint, GraphicsLib cache schema, normal-generation algorithm version, encoder version, dimensions, or mip policy changes.
@@ -38,8 +38,8 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 - **GUD-001**: Use the MIT-licensed `ispc_texcomp` `CompressBlocksBC5` implementation behind a minimal GraphicsLib-owned JNI wrapper.
 - **GUD-002**: Limit initial cache generation to one bounded native worker so gameplay and other mods retain CPU capacity.
 - **GUD-003**: Keep the existing PNG implementation intact as an independently testable fallback.
-- **PAT-001**: Write cache entries to a sibling `.part` file, flush and validate them, then atomically move them to the final `.bc5` path.
-- **PAT-002**: Store raw BC5 mip levels in a private `GLB5` container rather than registering DDS files with Starsector's global texture loader.
+- **PAT-001**: Write cache entries to a sibling `.part` file, validate them, then atomically move them to the final `.dds` path.
+- **PAT-002**: Store BC5 mip levels in a standards-compliant DDS file with a DX10 header declaring `DXGI_FORMAT_BC5_UNORM`; load the private cache directly rather than registering it with Starsector's global texture loader.
 
 ## 2. Implementation Steps
 
@@ -72,9 +72,9 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-010 | Add `src/org/dark/shaders/util/BC5Cache.java`. Define a little-endian `GLB5` header containing magic, schema version, encoder ABI version, width, height, mip count, source fingerprint, generation-settings fingerprint, payload length, and payload SHA-256. Follow the header with contiguous BC5 mip payloads ordered largest to smallest. | Yes | 2026-09-14 |
-| TASK-011 | Replace `TextureData.filePathForCache` with a format-aware path builder. Keep current PNG names under `cache/`; write BC5 entries under `cache/bc5/<sanitized-key>___<type><frame>_normal.bc5`. Never overwrite PNG entries when switching formats so rollback is immediate. | Yes | 2026-09-14 |
-| TASK-012 | Replace global all-or-nothing cache invalidation for generated normals with `cache/bc5/index.json`. For each entry store source mod ID/version, source path, size, modification time, optional content SHA-256, schema version, encoder ABI version, normal-generation version, dimensions, and mip policy. Recompute source SHA-256 only when cheap metadata changes. Retain valid entries across unchanged game launches and remove stale `.part` files on startup. | Yes | 2026-09-14 |
+| TASK-010 | Add `src/org/dark/shaders/util/BC5Cache.java`. Write a standard DDS header and DX10 extension declaring `DXGI_FORMAT_BC5_UNORM`, followed by contiguous BC5 mip payloads ordered largest to smallest. | Yes | 2026-09-15 |
+| TASK-011 | Replace `TextureData.filePathForCache` with a format-aware path builder. Keep current PNG names under `cache/`; write BC5 entries under `cache/bc5/<sanitized-key>___<type><frame>_normal.dds`. Never overwrite PNG entries when switching formats so rollback is immediate. | Yes | 2026-09-15 |
+| TASK-012 | Replace global all-or-nothing cache invalidation for generated normals with `cache/bc5/index.json`. For each entry store source mod ID/version, source path, size, modification time, content SHA-256, DDS SHA-256, schema version, encoder ABI version, normal-generation version, dimensions, and mip policy. Recompute source SHA-256 only when cheap metadata changes. Retain valid entries across unchanged game launches and remove stale `.part` files on startup. | Yes | 2026-09-15 |
 | TASK-013 | Add `BC5Cache.load` to memory-map or stream one validated cache entry into a direct buffer. Upload every mip with `GL13.glCompressedTexImage2D` and internal format `GL_COMPRESSED_RG_RGTC2`. Set base/max mip levels and existing filter/wrap behavior. On any parse or OpenGL error, delete the partial texture, quarantine the cache entry by renaming it `.invalid`, and generate/fall back once. | Yes | 2026-09-14 |
 | TASK-014 | Update `TextureData.unloadAndPreloadTextures`, lazy-load handling, cache regeneration, and VRAM accounting to support raw BC5 entries. Calculate BC5 memory as the exact sum of `ceil(width/4) * ceil(height/4) * 16` for every mip. Ensure every owned texture is deleted exactly once during settings reload, cache invalidation, shader teardown, and mod shutdown. | Yes | 2026-09-14 |
 
@@ -95,10 +95,10 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-019 | Add unit tests for GLB5 headers, overflow rejection, truncated payloads, mip byte-size calculations, fingerprints, atomic replacement, stale `.part` cleanup, and PNG fallback. Use fixed native test vectors and compare decoded BC5 normals against source normals with declared angular-error thresholds. | Yes | 2026-09-14 |
+| TASK-019 | Add unit tests for DDS/DX10 BC5 headers, overflow rejection, truncated payloads, mip byte-size calculations, fingerprints, atomic replacement, stale `.part` cleanup, and PNG fallback. Use fixed native test vectors and compare decoded BC5 normals against source normals with declared angular-error thresholds. | Yes | 2026-09-15 |
 | TASK-020 | Add a headless native test that encodes non-multiple-of-four dimensions, transparent borders, uniform normals, sharp gradients, and all mip levels on Windows and Linux. Run with guard pages or sanitizers in CI to detect native out-of-bounds access. | | |
 | TASK-021 | Add an OpenGL integration test that uploads every generated mip, verifies `GL_TEXTURE_COMPRESSED`, reads `GL_TEXTURE_COMPRESSED_IMAGE_SIZE`, renders alpha-masked sprites, and compares PNG/BC5 output images within an approved perceptual threshold. | Yes | 2026-09-14 |
-| TASK-022 | Run unchanged-launch persistence tests: first launch creates `.bc5`; second launch performs zero encodes and leaves file timestamps unchanged; changing one source regenerates only its entry; changing formats preserves the other format's cache; interrupted writes leave the last valid entry usable. | Yes | 2026-09-14 |
+| TASK-022 | Run unchanged-launch persistence tests: first launch creates `.dds`; second launch performs zero encodes and leaves file timestamps unchanged; changing one source regenerates only its entry; changing formats preserves the other format's cache; interrupted writes leave the last valid entry usable. | Yes | 2026-09-15 |
 | TASK-023 | Test GraphicsLib alone and with Fast Rendering, VRAM Optimizer, and Starsector Prepatcher in pairwise and all-enabled configurations. Assert no duplicate texture ownership, no loader interception, no OpenGL errors, correct teardown/reload, and equivalent visual masking. Record exact tested mod versions in release notes. | | |
 | TASK-024 | Compile Java sources with `javac --release 17`, run unit/native/OpenGL tests on JDK 21, 27, and 28, and run `jdeps --jdk-internals` with zero findings. Launch the Starsector integration suite under its supported JDK 28 runtime. | | |
 | TASK-025 | Benchmark cache generation wall time, peak Java heap, native resident memory, gameplay frame time, cache disk size, texture upload time, and VRAM use for PNG and BC5. Accept BC5 only if steady-state frame time does not regress beyond measurement noise and native generation uses the single configured worker. | | |
@@ -127,7 +127,7 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 - **FILE-005**: `src/org/dark/shaders/util/TextureEntry.java` — PNG/BC5 storage and ownership metadata.
 - **FILE-006**: `src/org/dark/shaders/util/BC5Capabilities.java` — platform, native, and OpenGL capability selection.
 - **FILE-007**: `src/org/dark/shaders/util/BC5Encoder.java` — JNI lifecycle and direct-buffer calls.
-- **FILE-008**: `src/org/dark/shaders/util/BC5Cache.java` — GLB5 persistence, validation, and upload.
+- **FILE-008**: `src/org/dark/shaders/util/BC5Cache.java` — BC5 DDS persistence, validation, and upload.
 - **FILE-009**: `src/org/dark/shaders/light/LightShader.java` — BC5 binding and diffuse-alpha binding.
 - **FILE-010**: `src/data/shaders/lights/2dtangent.frag` — XY decode, Z reconstruction, and alpha sampling.
 - **FILE-011**: `native/graphicslib_bc5/graphicslib_bc5_jni.cpp` — checked JNI wrapper and native mip generation.
@@ -141,7 +141,7 @@ Add an optional BC5 cache for auto-generated normal maps. GraphicsLib will pass 
 
 ## 6. Testing
 
-- **TEST-001**: GLB5 parser and cache lifecycle unit suite.
+- **TEST-001**: DDS/DX10 BC5 parser and cache lifecycle unit suite.
 - **TEST-002**: Native BC5 correctness, edge-dimension, mip, and memory-safety suite.
 - **TEST-003**: OpenGL compressed-upload and visual-equivalence suite.
 - **TEST-004**: Cache persistence and selective-invalidation suite.

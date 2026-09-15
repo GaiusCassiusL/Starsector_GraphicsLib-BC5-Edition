@@ -64,14 +64,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S native/graphicslib_bc5 -B native-build -G Ninja \
+          cmake -S native/graphicslib_bc5 -B native-build-sanitized -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PWD/native-install" \
             -DBUILD_TESTING=ON \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build native-build --config Release
-          ctest --test-dir native-build -C Release --output-on-failure
-          cmake --install native-build --config Release
+          cmake --build native-build-sanitized --config Release
+          ctest --test-dir native-build-sanitized -C Release --output-on-failure
+          cmake -S native/graphicslib_bc5 -B native-build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/native-install" \
+            -DBUILD_TESTING=OFF
+          cmake --build native-build-release --config Release
+          cmake --install native-build-release --config Release
           mkdir -p "package/src/native/${{ matrix.target_dir }}"
           cp "native-install/${{ matrix.library }}" \
             "package/src/native/${{ matrix.target_dir }}/${{ matrix.library }}"
@@ -83,15 +87,21 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set "ISPC_COMPILER=%CD%\ispc\ispc-v%ISPC_VERSION%-windows\bin\ispc.exe"
           if not exist "%ISPC_COMPILER%" exit /b 1
-          cmake -S native\graphicslib_bc5 -B native-build -G Ninja ^
+          cmake -S native\graphicslib_bc5 -B native-build-sanitized -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
-            -DCMAKE_INSTALL_PREFIX="%CD%\native-install" ^
             -DCMAKE_ISPC_COMPILER="%ISPC_COMPILER%" ^
             -DBUILD_TESTING=ON ^
             -DCMAKE_CXX_FLAGS="/fsanitize=address /Zi /EHsc" || exit /b 1
-          cmake --build native-build --config Release || exit /b 1
-          ctest --test-dir native-build -C Release --output-on-failure || exit /b 1
-          cmake --install native-build --config Release || exit /b 1
+          cmake --build native-build-sanitized --config Release || exit /b 1
+          ctest --test-dir native-build-sanitized -C Release --output-on-failure || exit /b 1
+          cmake -S native\graphicslib_bc5 -B native-build-release -G Ninja ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_INSTALL_PREFIX="%CD%\native-install" ^
+            -DCMAKE_ISPC_COMPILER="%ISPC_COMPILER%" ^
+            -DBUILD_TESTING=OFF ^
+            -DCMAKE_CXX_FLAGS="/EHsc" || exit /b 1
+          cmake --build native-build-release --config Release || exit /b 1
+          cmake --install native-build-release --config Release || exit /b 1
           mkdir "package\src\native\${{ matrix.target_dir }}" || exit /b 1
           copy /Y "native-install\${{ matrix.library }}" "package\src\native\${{ matrix.target_dir }}\${{ matrix.library }}" || exit /b 1
 

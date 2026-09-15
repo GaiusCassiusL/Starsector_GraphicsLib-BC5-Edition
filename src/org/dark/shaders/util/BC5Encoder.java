@@ -2,16 +2,11 @@ package org.dark.shaders.util;
 
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ModSpecAPI;
-import java.io.BufferedInputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.List;
 import java.util.Locale;
 
 public final class BC5Encoder {
@@ -24,16 +19,16 @@ public final class BC5Encoder {
     private static final String MOD_ID = "shaderLib";
     private static final String CHECKSUM_MANIFEST = "native/checksums.sha256";
     private static boolean loaded;
-    private static File loadedLibrary;
+    private static String loadedLibrary;
     private static String lastError = "native library has not been loaded";
 
     private BC5Encoder() {
     }
 
-    public static synchronized boolean loadNativeLibrary(File requestedLibrary) {
+    public static synchronized boolean loadNativeLibrary(String requestedLibrary) {
         if (loaded) {
             try {
-                return loadedLibrary.equals(requestedLibrary.getCanonicalFile());
+                return loadedLibrary.equals(SandboxFileIO.canonical(requestedLibrary));
             } catch (IOException | RuntimeException e) {
                 lastError = "invalid native library path";
                 return false;
@@ -45,22 +40,22 @@ public final class BC5Encoder {
                 lastError = "GraphicsLib mod specification is unavailable";
                 return false;
             }
-            final File modDirectory = new File(mod.getPath()).getCanonicalFile();
-            final File expectedLibrary = expectedLibrary(modDirectory);
-            final File canonicalLibrary = requestedLibrary.getCanonicalFile();
+            final String modDirectory = SandboxFileIO.canonical(mod.getPath());
+            final String expectedLibrary = expectedLibrary(modDirectory);
+            final String canonicalLibrary = SandboxFileIO.canonical(requestedLibrary);
             if (!canonicalLibrary.equals(expectedLibrary)
-                    || !canonicalLibrary.toPath().startsWith(modDirectory.toPath())) {
+                    || !SandboxFileIO.isWithin(canonicalLibrary, modDirectory)) {
                 lastError = "native library is outside the GraphicsLib mod directory";
                 return false;
             }
-            if (!canonicalLibrary.isFile()) {
+            if (!SandboxFileIO.isFile(canonicalLibrary)) {
                 lastError = "native library is not installed";
                 return false;
             }
             if (!verifyChecksum(modDirectory, canonicalLibrary)) {
                 return false;
             }
-            System.load(canonicalLibrary.getAbsolutePath());
+            System.load(canonicalLibrary);
             loaded = true;
             loadedLibrary = canonicalLibrary;
             lastError = null;
@@ -174,34 +169,35 @@ public final class BC5Encoder {
         return 32 - Integer.numberOfLeadingZeros(Math.max(width, height));
     }
 
-    private static File expectedLibrary(File modDirectory) throws IOException {
+    private static String expectedLibrary(String modDirectory) throws IOException {
         final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         final String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
         if (!arch.equals("amd64") && !arch.equals("x86_64")) {
             throw new IOException("unsupported architecture");
         }
         if (os.startsWith("windows")) {
-            return new File(modDirectory,
-                    "native/windows-x86_64/graphicslib_bc5.dll").getCanonicalFile();
+            return SandboxFileIO.child(modDirectory,
+                    "native/windows-x86_64/graphicslib_bc5.dll");
         }
         if (os.startsWith("linux")) {
-            return new File(modDirectory,
-                    "native/linux-x86_64/libgraphicslib_bc5.so").getCanonicalFile();
+            return SandboxFileIO.child(modDirectory,
+                    "native/linux-x86_64/libgraphicslib_bc5.so");
         }
         throw new IOException("unsupported operating system");
     }
 
-    private static boolean verifyChecksum(File modDirectory, File library) throws IOException {
-        final File manifest = new File(modDirectory, CHECKSUM_MANIFEST).getCanonicalFile();
-        if (!manifest.toPath().startsWith(modDirectory.toPath()) || !manifest.isFile()) {
+    private static boolean verifyChecksum(String modDirectory, String library) throws IOException {
+        final String manifest = SandboxFileIO.child(modDirectory, CHECKSUM_MANIFEST);
+        if (!SandboxFileIO.isWithin(manifest, modDirectory) || !SandboxFileIO.isFile(manifest)) {
             lastError = "native checksum manifest is missing";
             return false;
         }
-        final String relativePath = modDirectory.toPath().relativize(library.toPath())
-                .toString().replace('\\', '/');
+        final String relativePath = library.substring(modDirectory.length() + 1)
+                .replace('\\', '/');
         String expected = null;
-        final List<String> lines = Files.readAllLines(manifest.toPath(), StandardCharsets.US_ASCII);
-        for (String line : lines) {
+        final String contents = new String(SandboxFileIO.readAllBytes(manifest),
+                StandardCharsets.US_ASCII);
+        for (String line : contents.split("\\R")) {
             final String trimmed = line.trim();
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
@@ -227,20 +223,14 @@ public final class BC5Encoder {
         return true;
     }
 
-    private static String sha256(File file) throws IOException {
+    private static String sha256(String file) throws IOException {
         final MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is unavailable", e);
         }
-        final byte[] buffer = new byte[8192];
-        try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(file))) {
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                digest.update(buffer, 0, count);
-            }
-        }
+        digest.update(SandboxFileIO.readAllBytes(file));
         final StringBuilder result = new StringBuilder(64);
         for (byte value : digest.digest()) {
             result.append(String.format(Locale.ROOT, "%02x", value & 0xff));

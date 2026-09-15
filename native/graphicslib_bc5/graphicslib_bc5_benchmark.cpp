@@ -34,7 +34,8 @@ std::size_t resident_bytes()
 #endif
 }
 
-void encode_all_mips(const std::vector<uint8_t>& input, std::vector<uint8_t>& output)
+void encode_all_mips(const std::vector<uint8_t>& input, std::vector<uint8_t>& output,
+        unsigned int workers)
 {
     std::vector<uint8_t> current = input;
     int width = WIDTH;
@@ -44,14 +45,14 @@ void encode_all_mips(const std::vector<uint8_t>& input, std::vector<uint8_t>& ou
         std::size_t bytes = 0;
         if (!level_bytes(width, height, bytes))
             throw std::runtime_error("size overflow");
-        compress_level(current, width, height, output.data() + offset);
+        compress_level(current, width, height, output.data() + offset, workers);
         offset += bytes;
         if (width == 1 && height == 1)
             break;
         const int next_width = std::max(1, width / 2);
         const int next_height = std::max(1, height / 2);
         std::vector<uint8_t> next;
-        make_next_mip(current, width, height, next, next_width, next_height);
+        make_next_mip(current, width, height, next, next_width, next_height, workers);
         current.swap(next);
         width = next_width;
         height = next_height;
@@ -76,13 +77,22 @@ int main()
     if (!required_output_bytes(WIDTH, HEIGHT, MIP_FULL_CHAIN, output_size))
         return 1;
     std::vector<uint8_t> output(output_size);
+    std::vector<uint8_t> single_threaded(output_size);
+    double single_threaded_ms = 0;
+    for (int i = 0; i < ITERATIONS; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        encode_all_mips(source, single_threaded, 1);
+        const auto end = std::chrono::steady_clock::now();
+        single_threaded_ms +=
+                std::chrono::duration<double, std::milli>(end - start).count();
+    }
     const auto first_start = std::chrono::steady_clock::now();
-    encode_all_mips(source, output);
+    encode_all_mips(source, output, configured_workers());
     const auto first_end = std::chrono::steady_clock::now();
     double steady_ms = 0;
     for (int i = 0; i < ITERATIONS; ++i) {
         const auto start = std::chrono::steady_clock::now();
-        encode_all_mips(source, output);
+        encode_all_mips(source, output, configured_workers());
         const auto end = std::chrono::steady_clock::now();
         steady_ms += std::chrono::duration<double, std::milli>(end - start).count();
     }
@@ -91,10 +101,14 @@ int main()
               << "  \"iterations\": " << ITERATIONS << ",\n"
               << "  \"native_encode_first_run_ms\": "
               << std::chrono::duration<double, std::milli>(first_end - first_start).count() << ",\n"
+              << "  \"native_encode_single_thread_mean_ms\": "
+              << single_threaded_ms / ITERATIONS << ",\n"
               << "  \"native_encode_steady_mean_ms\": " << steady_ms / ITERATIONS << ",\n"
               << "  \"native_peak_resident_bytes\": " << resident_bytes() << ",\n"
               << "  \"bc5_payload_bytes\": " << output_size << ",\n"
-              << "  \"configured_workers\": 1\n"
+              << "  \"configured_workers\": " << configured_workers() << ",\n"
+              << "  \"parallel_matches_single_thread\": "
+              << (output == single_threaded ? "true" : "false") << "\n"
               << "}\n";
     return 0;
 }
