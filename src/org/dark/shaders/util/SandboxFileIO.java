@@ -32,9 +32,7 @@ final class SandboxFileIO {
     private static final MethodHandle RAF_SET_LENGTH;
     private static final MethodHandle RAF_READ_FULLY;
     private static final MethodHandle RAF_WRITE;
-    private static final MethodHandle RAF_GET_FD;
     private static final MethodHandle RAF_CLOSE;
-    private static final MethodHandle FD_SYNC;
     private static final MethodHandle FILE_TO_PATH;
     private static final MethodHandle FILES_MOVE;
     private static final MethodHandle ARRAY_CONSTRUCTOR;
@@ -48,7 +46,6 @@ final class SandboxFileIO {
             FILE_CLASS = Class.forName("java.io.File", false, bootstrap);
             final Class<?> fileArrayClass = Class.forName("[Ljava.io.File;", false, bootstrap);
             RANDOM_ACCESS_FILE_CLASS = Class.forName("java.io.RandomAccessFile", false, bootstrap);
-            final Class<?> fileDescriptorClass = Class.forName("java.io.FileDescriptor", false, bootstrap);
             final Class<?> pathClass = Class.forName("java.nio.file.Path", false, bootstrap);
             final Class<?> filesClass = Class.forName("java.nio.file.Files", false, bootstrap);
             final Class<?> copyOptionClass = Class.forName("java.nio.file.CopyOption", false, bootstrap);
@@ -94,11 +91,7 @@ final class SandboxFileIO {
                     MethodType.methodType(void.class, byte[].class));
             RAF_WRITE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "write",
                     MethodType.methodType(void.class, byte[].class));
-            RAF_GET_FD = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "getFD",
-                    MethodType.methodType(fileDescriptorClass));
             RAF_CLOSE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "close",
-                    MethodType.methodType(void.class));
-            FD_SYNC = lookup.findVirtual(fileDescriptorClass, "sync",
                     MethodType.methodType(void.class));
             FILE_TO_PATH = lookup.findVirtual(FILE_CLASS, "toPath",
                     MethodType.methodType(pathClass));
@@ -228,7 +221,6 @@ final class SandboxFileIO {
             file = RANDOM_ACCESS_FILE_CONSTRUCTOR.invoke(part, "rw");
             RAF_SET_LENGTH.invoke(file, 0L);
             RAF_WRITE.invoke(file, data);
-            FD_SYNC.invoke(RAF_GET_FD.invoke(file));
         } catch (Throwable e) {
             deleteIfExists(part);
             throw failure("write file", e);

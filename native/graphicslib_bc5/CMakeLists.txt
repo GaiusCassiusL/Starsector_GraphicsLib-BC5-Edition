@@ -9,7 +9,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_ISPC_HEADER_DIRECTORY "ispc_headers")
-set(CMAKE_ISPC_INSTRUCTION_SETS "sse2-i32x4")
+set(CMAKE_ISPC_INSTRUCTION_SETS
+    "avx2-i32x8;sse4-i32x4;sse2-i32x4")
 
 add_library(graphicslib_bc5_ispc OBJECT
     ../third_party/ispc_texcomp/kernel_bc5.ispc)

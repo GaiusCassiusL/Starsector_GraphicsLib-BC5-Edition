@@ -69,7 +69,6 @@ public final class BC5Cache {
         fileData.position(HEADER_SIZE);
         fileData.put(payload);
         SandboxFileIO.writeAtomic(target, fileData.array());
-        load(target, sourceFingerprint, generationFingerprint);
     }
 
     public static Entry load(String file, byte[] expectedSourceFingerprint,
@@ -136,11 +135,29 @@ public final class BC5Cache {
 
     public static UploadedTexture loadAndUpload(String file, byte[] sourceFingerprint,
             byte[] generationFingerprint) throws IOException {
+        try {
+            return upload(load(file, sourceFingerprint, generationFingerprint));
+        } catch (IOException | RuntimeException e) {
+            quarantine(file);
+            throw e;
+        }
+    }
+
+    public static UploadedTexture upload(BC5Encoder.EncodedData encoded) throws IOException {
+        final long expectedSize = validateLayout(encoded.width, encoded.height, encoded.mipCount);
+        if (encoded.data == null || !encoded.data.isDirect()
+                || encoded.data.remaining() != expectedSize) {
+            throw new IOException("BC5 encoder returned an invalid payload");
+        }
+        return upload(new Entry(encoded.width, encoded.height, encoded.mipCount,
+                encoded.data.duplicate()));
+    }
+
+    private static UploadedTexture upload(Entry entry) throws IOException {
         int texture = 0;
         int previousTexture = 0;
         boolean restoreBinding = false;
         try {
-            final Entry entry = load(file, sourceFingerprint, generationFingerprint);
             previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             restoreBinding = true;
             for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
@@ -188,7 +205,6 @@ public final class BC5Cache {
                 } catch (RuntimeException ignored) {
                 }
             }
-            quarantine(file);
             throw e;
         } finally {
             if (restoreBinding) {

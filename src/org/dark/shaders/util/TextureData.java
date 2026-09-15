@@ -2432,8 +2432,7 @@ public class TextureData {
                 bc5Index.put(bc5File, source, sourceFingerprint,
                         BC5_GENERATION_FINGERPRINT, trueWidth, trueHeight,
                         BC5Encoder.MIP_FULL_CHAIN);
-                final BC5Cache.UploadedTexture uploaded = BC5Cache.loadAndUpload(bc5File,
-                        sourceFingerprint, BC5_GENERATION_FINGERPRINT);
+                final BC5Cache.UploadedTexture uploaded = BC5Cache.upload(encoded);
                 final TextureEntry entry = new TextureEntry(sprite, filePath, 1f, true,
                         true, true, false, uploaded.textureId, TextureStorage.BC5, true,
                         uploaded.width, uploaded.height, uploaded.mipCount,
