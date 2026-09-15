@@ -880,15 +880,20 @@ public class TextureData {
         }
 
         String modVersionData = Global.getSettings().getGameVersion()
-                + "|normalGeneration=" + BC5Cache.NORMAL_GENERATION_VERSION;
+                + "|normalGeneration=" + BC5Cache.NORMAL_GENERATION_VERSION
+                + "|cacheFormat=PNG|pngInvalidation=1";
         final List<ModSpecAPI> mods = Global.getSettings().getModManager().getEnabledModsCopy();
         for (ModSpecAPI mod : mods) {
             modVersionData += mod.getId() + mod.getVersion();
         }
         final int modVersionHash = modVersionData.hashCode();
+        final NormalCacheFormat selectedFormat = BC5Capabilities.select(
+                GraphicsLibSettings.normalCacheFormat());
 
         invalidateCache = true;
-        if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && Global.getSettings().fileExistsInCommon(CACHE_HASH_FILE)) {
+        if (selectedFormat == NormalCacheFormat.PNG
+                && GraphicsLibSettings.autoGenNormals() && isLoadNormal()
+                && Global.getSettings().fileExistsInCommon(CACHE_HASH_FILE)) {
             int prevModVersionHash = 0;
             try {
                 prevModVersionHash = Integer.decode(Global.getSettings().readTextFileFromCommon(CACHE_HASH_FILE));
@@ -919,8 +924,7 @@ public class TextureData {
         if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && !everPerformedAutoGen) {
             BC5Cache.Index index = null;
             try {
-                if (BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat())
-                        == NormalCacheFormat.BC5) {
+                if (selectedFormat == NormalCacheFormat.BC5) {
                     final String graphicsLibPath = Global.getSettings().getModManager()
                             .getModSpec("shaderLib").getPath();
                     index = getBC5Index(SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
@@ -942,12 +946,16 @@ public class TextureData {
                     }
                 }
             }
-            try {
-                Global.getSettings().writeTextFileToCommon(CACHE_HASH_FILE, "" + modVersionHash);
-            } catch (IOException e) {
-                Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to write " + CACHE_HASH_FILE + ": " + e.getMessage());
+            if (selectedFormat == NormalCacheFormat.PNG) {
+                try {
+                    Global.getSettings().writeTextFileToCommon(CACHE_HASH_FILE,
+                            "" + modVersionHash);
+                    invalidateCache = false;
+                } catch (IOException e) {
+                    Global.getLogger(TextureData.class).log(Level.ERROR,
+                            "Failed to write " + CACHE_HASH_FILE + ": " + e.getMessage());
+                }
             }
-            invalidateCache = false;
             everPerformedAutoGen = true;
         }
 
@@ -2168,12 +2176,19 @@ public class TextureData {
      * @since 1.11.0
      */
     public static SpriteAPI autoGenNormalMap(String spritePath, String key, ObjectType type, int frame) {
-        final TextureEntry entry = autoGenNormalEntry(spritePath, key, type, frame);
+        final TextureEntry entry = autoGenNormalEntry(spritePath, key, type, frame,
+                NormalCacheFormat.PNG);
         return entry == null ? null : entry.sprite;
     }
 
     private static TextureEntry autoGenNormalEntry(String spritePath, String key,
             ObjectType type, int frame) {
+        return autoGenNormalEntry(spritePath, key, type, frame,
+                BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat()));
+    }
+
+    private static TextureEntry autoGenNormalEntry(String spritePath, String key,
+            ObjectType type, int frame, NormalCacheFormat format) {
         if (!isLoadNormal() || !GraphicsLibSettings.autoGenNormals()) {
             return null;
         }
@@ -2185,7 +2200,6 @@ public class TextureData {
             frameStr = "";
         }
 
-        NormalCacheFormat format = BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat());
         String filePath = filePathForCache(key, type, frame, format);
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();

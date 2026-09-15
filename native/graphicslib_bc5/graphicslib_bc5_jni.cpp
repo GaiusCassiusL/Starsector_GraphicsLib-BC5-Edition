@@ -127,14 +127,12 @@ void make_next_mip(const std::vector<uint8_t>& source, int source_width, int sou
                 float weight = 0.0f;
                 unsigned int alpha_sum = 0;
                 unsigned int sample_count = 0;
-                for (int oy = 0; oy < 2; ++oy) {
-                    const int sy = y * 2 + oy;
-                    if (sy >= source_height)
-                        continue;
-                    for (int ox = 0; ox < 2; ++ox) {
-                        const int sx = x * 2 + ox;
-                        if (sx >= source_width)
-                            continue;
+                const int source_y_begin = y * source_height / destination_height;
+                const int source_y_end = (y + 1) * source_height / destination_height;
+                const int source_x_begin = x * source_width / destination_width;
+                const int source_x_end = (x + 1) * source_width / destination_width;
+                for (int sy = source_y_begin; sy < source_y_end; ++sy) {
+                    for (int sx = source_x_begin; sx < source_x_end; ++sx) {
                         const std::size_t index =
                                 (static_cast<std::size_t>(sy) * source_width + sx) * 4;
                         const float alpha = source[index + 3] / 255.0f;

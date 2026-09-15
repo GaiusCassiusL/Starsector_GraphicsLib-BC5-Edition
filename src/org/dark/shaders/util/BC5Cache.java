@@ -25,7 +25,7 @@ import org.lwjgl.opengl.GL13;
 public final class BC5Cache {
 
     public static final int SCHEMA_VERSION = 2;
-    public static final int NORMAL_GENERATION_VERSION = 2;
+    public static final int NORMAL_GENERATION_VERSION = 3;
     public static final int HEADER_SIZE = 148;
     public static final int MAX_DIMENSION = 16384;
     private static final int FINGERPRINT_SIZE = 32;

@@ -159,10 +159,29 @@ void run_case(const std::string& name, int width, int height,
     require(levels == full_mip_count(width, height), name + " mip count");
 }
 
+void test_odd_mip_uses_final_edges()
+{
+    std::vector<uint8_t> source = make_uniform(5, 5);
+    for (std::size_t index = 3; index < source.size(); index += 4)
+        source[index] = 0;
+    const std::size_t final_pixel = (5 * 5 - 1) * 4;
+    source[final_pixel] = 255;
+    source[final_pixel + 1] = 128;
+    source[final_pixel + 2] = 128;
+    source[final_pixel + 3] = 255;
+
+    std::vector<uint8_t> destination;
+    make_next_mip(source, 5, 5, destination, 2, 2, 1);
+    require(destination[3] == 0, "odd mip first footprint remains transparent");
+    require(destination[12] >= 254, "odd mip includes final-edge normal");
+    require(destination[15] == 28, "odd mip averages complete nine-pixel footprint");
+}
+
 } // namespace
 
 int main()
 {
+    test_odd_mip_uses_final_edges();
     run_case("odd-uniform-7x5", 7, 5, make_uniform(7, 5),
             UNIFORM_MAX_ANGLE_DEGREES);
     run_case("thin-transparent-1x9", 1, 9, make_gradient(1, 9, true),
