@@ -364,6 +364,8 @@ public final class BC5Cache {
     public static final class Index {
         private final String file;
         private final Map<String, Record> records = new LinkedHashMap<>();
+        private boolean deferWrites;
+        private boolean dirty;
 
         public Index(String cacheDirectory) throws IOException {
             SandboxFileIO.createDirectories(cacheDirectory);
@@ -400,7 +402,7 @@ public final class BC5Cache {
             }
             record.sourceSize = source.size;
             record.sourceModified = source.modified;
-            write();
+            changed();
             return current;
         }
 
@@ -426,12 +428,35 @@ public final class BC5Cache {
             record.mipPolicy = mipPolicy;
             record.generationFingerprint = hex(generationFingerprint);
             records.put(SandboxFileIO.name(cacheFile), record);
-            write();
+            changed();
         }
 
         public void remove(String cacheFile) throws IOException {
             if (records.remove(SandboxFileIO.name(cacheFile)) != null) {
+                changed();
+            }
+        }
+
+        public void beginBatch() {
+            deferWrites = true;
+        }
+
+        public void endBatch() throws IOException {
+            deferWrites = false;
+            flush();
+        }
+
+        public void flush() throws IOException {
+            if (dirty) {
                 write();
+                dirty = false;
+            }
+        }
+
+        private void changed() throws IOException {
+            dirty = true;
+            if (!deferWrites) {
+                flush();
             }
         }
 

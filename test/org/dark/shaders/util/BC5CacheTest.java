@@ -134,10 +134,16 @@ public final class BC5CacheTest {
         writeEntry(entryA, (byte) 3);
         writeEntry(entryB, (byte) 4);
         final BC5Cache.Index index = new BC5Cache.Index(cache.toString());
+        index.beginBatch();
         index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
         index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
+        check(!Files.exists(cache.resolve("index.json")),
+                "batch defers index persistence");
+        index.endBatch();
+        check(Files.exists(cache.resolve("index.json")),
+                "batch completion persists index");
         final FileTime entryTime = Files.getLastModifiedTime(entryA);
         final FileTime indexTime = Files.getLastModifiedTime(cache.resolve("index.json"));
         final BC5Cache.Index secondLaunch = new BC5Cache.Index(cache.toString());

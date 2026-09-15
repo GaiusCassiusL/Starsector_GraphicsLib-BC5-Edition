@@ -83,6 +83,8 @@ public class TextureData {
     private static final Map<String, String> baseHullIdToHullStyle = new HashMap<>(1000);
     private static final Map<String, Integer> weaponIdToAnimFrames = new HashMap<>(1000);
     private static final Set<String> allHullStyles = new LinkedHashSet<>();
+    private static BC5Cache.Index bc5CacheIndex;
+    private static String bc5CacheIndexDirectory;
 
     private static int wastedBytesTotal = 0;
     private static final Set<String> consideredSprites = new HashSet<>(1000);
@@ -912,7 +914,31 @@ public class TextureData {
             }
         }
         if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && !everPerformedAutoGen) {
-            autoGenMissingNormalMapsInner(true);
+            BC5Cache.Index index = null;
+            try {
+                if (BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat())
+                        == NormalCacheFormat.BC5) {
+                    final String graphicsLibPath = Global.getSettings().getModManager()
+                            .getModSpec("shaderLib").getPath();
+                    index = getBC5Index(SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
+                    index.beginBatch();
+                }
+                autoGenMissingNormalMapsInner(true);
+            } catch (IOException e) {
+                Global.getLogger(TextureData.class).log(Level.WARN,
+                        "Could not initialize BC5 cache index; using per-entry persistence: "
+                        + e.getMessage());
+                autoGenMissingNormalMapsInner(true);
+            } finally {
+                if (index != null) {
+                    try {
+                        index.endBatch();
+                    } catch (IOException e) {
+                        Global.getLogger(TextureData.class).log(Level.ERROR,
+                                "Failed to persist BC5 cache index: " + e.getMessage());
+                    }
+                }
+            }
             try {
                 Global.getSettings().writeTextFileToCommon(CACHE_HASH_FILE, "" + modVersionHash);
             } catch (IOException e) {
@@ -2171,7 +2197,7 @@ public class TextureData {
                 bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
                 bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
                 source = resolveSource(spritePath);
-                bc5Index = new BC5Cache.Index(bc5Directory);
+                bc5Index = getBC5Index(bc5Directory);
                 final byte[] sourceFingerprint = bc5Index.validFingerprint(bc5File,
                         source, BC5_GENERATION_FINGERPRINT, BC5Encoder.MIP_FULL_CHAIN);
                 if (sourceFingerprint != null) {
@@ -2401,7 +2427,7 @@ public class TextureData {
                 BC5Cache.write(bc5File, encoded, sourceFingerprint,
                         BC5_GENERATION_FINGERPRINT);
                 if (bc5Index == null) {
-                    bc5Index = new BC5Cache.Index(bc5Directory);
+                    bc5Index = getBC5Index(bc5Directory);
                 }
                 bc5Index.put(bc5File, source, sourceFingerprint,
                         BC5_GENERATION_FINGERPRINT, trueWidth, trueHeight,
@@ -2604,6 +2630,16 @@ public class TextureData {
         return new BC5Cache.Source("", "", spritePath.replace('\\', '/'), null);
     }
 
+    private static BC5Cache.Index getBC5Index(String directory) throws IOException {
+        final String canonicalDirectory = SandboxFileIO.canonical(directory);
+        if (bc5CacheIndex == null
+                || !canonicalDirectory.equals(bc5CacheIndexDirectory)) {
+            bc5CacheIndex = new BC5Cache.Index(canonicalDirectory);
+            bc5CacheIndexDirectory = canonicalDirectory;
+        }
+        return bc5CacheIndex;
+    }
+
     private static boolean loadBC5Entry(TextureEntry entry) {
         if (entry.sourceName == null) {
             return false;
@@ -2612,7 +2648,7 @@ public class TextureData {
                 .getModSpec("shaderLib").getPath();
         try {
             final String cacheFile = SandboxFileIO.child(graphicsLibPath, entry.spriteName);
-            final BC5Cache.Index index = new BC5Cache.Index(
+            final BC5Cache.Index index = getBC5Index(
                     SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
             final byte[] sourceFingerprint = index.validFingerprint(cacheFile,
                     resolveSource(entry.sourceName), BC5_GENERATION_FINGERPRINT,
