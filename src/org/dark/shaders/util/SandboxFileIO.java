@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -31,7 +33,9 @@ final class SandboxFileIO {
     private static final MethodHandle RAF_LENGTH;
     private static final MethodHandle RAF_SET_LENGTH;
     private static final MethodHandle RAF_READ_FULLY;
+    private static final MethodHandle RAF_READ_FULLY_RANGE;
     private static final MethodHandle RAF_WRITE;
+    private static final MethodHandle RAF_WRITE_RANGE;
     private static final MethodHandle RAF_CLOSE;
     private static final MethodHandle FILE_TO_PATH;
     private static final MethodHandle FILES_MOVE;
@@ -89,8 +93,12 @@ final class SandboxFileIO {
                     MethodType.methodType(void.class, long.class));
             RAF_READ_FULLY = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "readFully",
                     MethodType.methodType(void.class, byte[].class));
+            RAF_READ_FULLY_RANGE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "readFully",
+                    MethodType.methodType(void.class, byte[].class, int.class, int.class));
             RAF_WRITE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "write",
                     MethodType.methodType(void.class, byte[].class));
+            RAF_WRITE_RANGE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "write",
+                    MethodType.methodType(void.class, byte[].class, int.class, int.class));
             RAF_CLOSE = lookup.findVirtual(RANDOM_ACCESS_FILE_CLASS, "close",
                     MethodType.methodType(void.class));
             FILE_TO_PATH = lookup.findVirtual(FILE_CLASS, "toPath",
@@ -209,6 +217,39 @@ final class SandboxFileIO {
         }
     }
 
+    static ByteBuffer readDirect(String path, MessageDigest digest) throws IOException {
+        Object file = null;
+        try {
+            file = RANDOM_ACCESS_FILE_CONSTRUCTOR.invoke(path, "r");
+            final long length = (long) RAF_LENGTH.invoke(file);
+            if (length < 0 || length > Integer.MAX_VALUE) {
+                throw new IOException("File is too large: " + path);
+            }
+            final ByteBuffer data = ByteBuffer.allocateDirect(Math.toIntExact(length));
+            final byte[] chunk = new byte[64 * 1024];
+            int remaining = Math.toIntExact(length);
+            while (remaining > 0) {
+                final int count = Math.min(remaining, chunk.length);
+                RAF_READ_FULLY_RANGE.invoke(file, chunk, 0, count);
+                data.put(chunk, 0, count);
+                if (digest != null) {
+                    digest.update(chunk, 0, count);
+                }
+                remaining -= count;
+            }
+            data.flip();
+            return data;
+        } catch (IOException e) {
+            throw e;
+        } catch (OutOfMemoryError e) {
+            throw new IOException("File is too large to load: " + path, e);
+        } catch (Throwable e) {
+            throw failure("read file", e);
+        } finally {
+            close(file);
+        }
+    }
+
     static void writeAtomic(String path, byte[] data) throws IOException {
         final String parent = parent(path);
         if (parent == null) {
@@ -217,18 +258,71 @@ final class SandboxFileIO {
         createDirectories(parent);
         final String part = path + ".part";
         Object file = null;
+        Throwable writeFailure = null;
         try {
             file = RANDOM_ACCESS_FILE_CONSTRUCTOR.invoke(part, "rw");
             RAF_SET_LENGTH.invoke(file, 0L);
             RAF_WRITE.invoke(file, data);
         } catch (Throwable e) {
-            deleteIfExists(part);
-            throw failure("write file", e);
+            writeFailure = e;
         } finally {
             close(file);
         }
+        if (writeFailure != null) {
+            try {
+                deleteIfExists(part);
+            } catch (IOException cleanupFailure) {
+                writeFailure.addSuppressed(cleanupFailure);
+            }
+            throw failure("write file", writeFailure);
+        }
         try {
             move(part, path, true);
+        } catch (IOException e) {
+            deleteIfExists(part);
+            throw e;
+        }
+    }
+
+    static byte[] writeAtomic(String path, ByteBuffer[] buffers, MessageDigest digest)
+            throws IOException {
+        final String parent = parent(path);
+        if (parent == null) {
+            throw new IOException("File has no parent directory: " + path);
+        }
+        createDirectories(parent);
+        final String part = path + ".part";
+        Object file = null;
+        Throwable writeFailure = null;
+        try {
+            file = RANDOM_ACCESS_FILE_CONSTRUCTOR.invoke(part, "rw");
+            RAF_SET_LENGTH.invoke(file, 0L);
+            final byte[] chunk = new byte[64 * 1024];
+            for (ByteBuffer source : buffers) {
+                final ByteBuffer data = source.duplicate();
+                while (data.hasRemaining()) {
+                    final int count = Math.min(data.remaining(), chunk.length);
+                    data.get(chunk, 0, count);
+                    RAF_WRITE_RANGE.invoke(file, chunk, 0, count);
+                    digest.update(chunk, 0, count);
+                }
+            }
+        } catch (Throwable e) {
+            writeFailure = e;
+        } finally {
+            close(file);
+        }
+        if (writeFailure != null) {
+            try {
+                deleteIfExists(part);
+            } catch (IOException cleanupFailure) {
+                writeFailure.addSuppressed(cleanupFailure);
+            }
+            throw failure("write file", writeFailure);
+        }
+        try {
+            move(part, path, true);
+            return digest.digest();
         } catch (IOException e) {
             deleteIfExists(part);
             throw e;
