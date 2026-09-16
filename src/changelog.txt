@@ -1,7 +1,15 @@
 Version 1.12.2 (Unreleased)
 - Fixed logger spam & "Extreme" explosion option
 - Fixed rare crash with detached fighter wings
+- Fixed proximity explosions crashing before lighting combat state initializes
 - Improved preloading logic when dealing with skins of (mostly) vanilla hulls/weapons
+- Improved BC5 normal-map fidelity with angular-error endpoint optimization,
+  normalized shader reconstruction, and alpha-aware tent-filtered mipmaps
+- Reduced optimized BC5 generation time with a bounded, adaptive endpoint
+  search and batch-scoped reuse of diffuse texture alpha readbacks
+- Moved height extraction, separable blur, and Sobel normal generation into
+  the parallel native pipeline without changing generated normal values
+- Limited endpoint refinement to visually relevant mip levels
 
 Version 1.12.1 (May 23, 2025)
 - Enhanced AA Compatibility Mode when LunaLib is enabled

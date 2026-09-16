@@ -40,6 +40,9 @@ public class LSProxDetector implements ProximityExplosionEffect {
 
         if (originalProjectile.getProjectileSpecId() != null) {
             final LocalData localData = (LocalData) Global.getCombatEngine().getCustomData().get(LightShader.DATA_KEY);
+            if (localData == null) {
+                return;
+            }
             final List<LightAPI> lights = localData.lights;
             final Map<DamagingProjectileAPI, Boolean> projectiles = localData.projectiles;
 

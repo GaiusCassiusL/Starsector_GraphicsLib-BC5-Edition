@@ -19,7 +19,8 @@ void main(void) {
 		col = texture2D(tex, normalCoord);
 		vec2 xy = (col.rg * 2.0) - 1.0;
 		float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
-		col = vec4((vec3(xy, z) * 0.5) + 0.5, texture2D(alphaTex, coord).a);
+		vec3 normal = normalize(vec3(xy, z));
+		col = vec4((normal * 0.5) + 0.5, texture2D(alphaTex, coord).a);
 	} else {
 		col = texture2D(tex, coord);
 	}

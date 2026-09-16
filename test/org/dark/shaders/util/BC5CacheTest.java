@@ -39,6 +39,27 @@ public final class BC5CacheTest {
                 .digest(contents)), "resolved source fingerprint survives release");
     }
 
+    private static void testResolvedImageFingerprint() throws Exception {
+        final BufferedImage image = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, 0x7f123456);
+        image.setRGB(1, 0, 0xffabcdef);
+        final BC5Cache.Source source = BC5Cache.Source.fromResolvedImage(
+                "resolved.png", image);
+        final BC5Cache.Source same = BC5Cache.Source.fromResolvedImage(
+                "resolved.png", image);
+        check(Arrays.equals(source.sha256(), same.sha256()),
+                "decoded image fingerprint is stable");
+        image.setRGB(1, 0, 0xffabcdee);
+        final BC5Cache.Source changed = BC5Cache.Source.fromResolvedImage(
+                "resolved.png", image);
+        check(!Arrays.equals(source.sha256(), changed.sha256()),
+                "decoded image fingerprint changes with pixels");
+        check(source.takeResolvedImage() != null,
+                "decoded source image can be reused for generation");
+        check(source.takeResolvedImage() == null,
+                "decoded source image is released after reuse");
+    }
+
     public static void main(String[] args) throws Exception {
         final Path root = Path.of("build", "phase3-test-work");
         deleteTree(root);
@@ -56,6 +77,7 @@ public final class BC5CacheTest {
             testSourceImageChannels();
             testDegenerateSpriteAxes();
             testResolvedSourceReuse();
+            testResolvedImageFingerprint();
             testFixedNativeVector();
             testVram();
         } finally {

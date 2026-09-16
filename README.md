@@ -33,7 +33,10 @@ configured release runner. This produces `dist/GraphicsLib-<version>-windows.zip
 `dist/GraphicsLib-<version>-linux.zip`. Packaging fails if either native library, its
 SHA-256 manifest entry, or the third-party license is missing. Each archive contains
 only its platform's native library, while the build verifies that every non-native
-file is byte-identical between the two archives.
+file is byte-identical between the two archives. Windows releases statically link
+the Microsoft C/C++ runtime, so users do not need the Visual C++ Redistributable.
+The manifest is a release-build integrity check only; runtime loading permits
+locally rebuilt or relocated native libraries.
 
 ## BC5 compatibility boundary
 
@@ -53,7 +56,9 @@ immediately regenerate BC5 artifacts with `TextureData.clearGeneratedBC5Cache()`
 `ant phase5-test` compiles production and test sources with `--release 17` and
 runs the cache/security/persistence tests. `ant phase5-opengl-test
 -Dstarsector.native.dir=<LWJGL-native-directory>` runs the headless RGTC upload
-and rendered-alpha comparison. Native tests are registered with CTest:
+and rendered-alpha comparison. `ant phase5-native-normal-test
+-Dbc5.native.library=<native-library>` compares native normal generation against
+the Java fallback. Native tests are registered with CTest:
 
 ```text
 cmake -S native/graphicslib_bc5 -B native-build -DBUILD_TESTING=ON
@@ -94,10 +99,6 @@ memory, output size, and bit-identical output verification.
 Acceptance remains incomplete until a controlled Starsector run supplies texture
 upload and gameplay frame-time results and confirms that steady-state frame time
 does not regress beyond measurement noise.
-
-## Development plan
-
-The proposed persistent BC5 normal-map cache is documented in `plan/feature-bc5-normal-cache-1.md`.
 
 ## License
 
