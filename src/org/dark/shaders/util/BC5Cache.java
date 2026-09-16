@@ -1,5 +1,6 @@
 package org.dark.shaders.util;
 
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -28,7 +29,7 @@ import org.lwjgl.opengl.GL13;
 public final class BC5Cache {
 
     public static final int SCHEMA_VERSION = 2;
-    public static final int NORMAL_GENERATION_VERSION = 4;
+    public static final int NORMAL_GENERATION_VERSION = 7;
     public static final int HEADER_SIZE = 148;
     public static final int MAX_DIMENSION = 16384;
     private static final int FINGERPRINT_SIZE = 32;
@@ -360,6 +361,27 @@ public final class BC5Cache {
         return digest.digest();
     }
 
+    private static byte[] digest(BufferedImage image) {
+        final MessageDigest digest = sha256();
+        updateInt(digest, image.getWidth());
+        updateInt(digest, image.getHeight());
+        final int[] row = new int[image.getWidth()];
+        for (int y = 0; y < image.getHeight(); y++) {
+            image.getRGB(0, y, image.getWidth(), 1, row, 0, image.getWidth());
+            for (int pixel : row) {
+                updateInt(digest, pixel);
+            }
+        }
+        return digest.digest();
+    }
+
+    private static void updateInt(MessageDigest digest, int value) {
+        digest.update((byte) (value >>> 24));
+        digest.update((byte) (value >>> 16));
+        digest.update((byte) (value >>> 8));
+        digest.update((byte) value);
+    }
+
     private static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
@@ -427,6 +449,7 @@ public final class BC5Cache {
         public final long modified;
         private final byte[] knownSha256;
         private byte[] resolvedBytes;
+        private BufferedImage resolvedImage;
 
         public Source(String modId, String modVersion, String path, String file) {
             this(modId, modVersion, path, file, null);
@@ -479,6 +502,13 @@ public final class BC5Cache {
             return new Source("", "", path, null, digest.digest(), bytes);
         }
 
+        static Source fromResolvedImage(String path, BufferedImage image) {
+            final Source source = new Source("", "", path, null,
+                    BC5Cache.digest(image), null);
+            source.resolvedImage = image;
+            return source;
+        }
+
         synchronized byte[] takeResolvedBytes() {
             final byte[] bytes = resolvedBytes;
             resolvedBytes = null;
@@ -487,6 +517,13 @@ public final class BC5Cache {
 
         synchronized void discardResolvedBytes() {
             resolvedBytes = null;
+            resolvedImage = null;
+        }
+
+        synchronized BufferedImage takeResolvedImage() {
+            final BufferedImage image = resolvedImage;
+            resolvedImage = null;
+            return image;
         }
 
         public byte[] sha256() throws IOException {

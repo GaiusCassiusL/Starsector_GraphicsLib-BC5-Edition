@@ -19,8 +19,8 @@
     <property name="native.license.file" location="native/third_party/ispc_texcomp/LICENSE.txt"/>
     <property name="windows.native.file" location="${native.root}/windows-x86_64/graphicslib_bc5.dll"/>
     <property name="linux.native.file" location="${native.root}/linux-x86_64/libgraphicslib_bc5.so"/>
-    <property name="windows.stage.dir" location="${release.stage.dir}/windows/GraphicsLib"/>
-    <property name="linux.stage.dir" location="${release.stage.dir}/linux/GraphicsLib"/>
+    <property name="windows.stage.dir" location="${release.stage.dir}/windows/GraphicsLib-BC5-Edition"/>
+    <property name="linux.stage.dir" location="${release.stage.dir}/linux/GraphicsLib-BC5-Edition"/>
     <property name="release.timestamp" value="1789401600000"/>
     <property name="starsector.native.dir" value="."/>
 
@@ -70,6 +70,20 @@
               failonerror="true">
             <classpath path="${run.test.classpath}"/>
             <jvmarg value="-Djava.library.path=${starsector.native.dir}"/>
+        </java>
+    </target>
+
+    <target name="phase5-native-normal-test" depends="compile">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.test.classes.dir}"
+               source="${javac.source}" target="${javac.target}" includeantruntime="false"
+               includes="**/BC5NativeNormalTest.java">
+            <classpath path="${javac.test.classpath}"/>
+        </javac>
+        <java classname="org.dark.shaders.util.BC5NativeNormalTest" fork="true"
+              failonerror="true">
+            <classpath path="${run.test.classpath}"/>
+            <arg value="${bc5.native.library}"/>
         </java>
     </target>
 

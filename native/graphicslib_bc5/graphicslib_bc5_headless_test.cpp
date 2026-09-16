@@ -174,7 +174,78 @@ void test_odd_mip_uses_final_edges()
     make_next_mip(source, 5, 5, destination, 2, 2, 1);
     require(destination[3] == 0, "odd mip first footprint remains transparent");
     require(destination[12] >= 254, "odd mip includes final-edge normal");
-    require(destination[15] == 28, "odd mip averages complete nine-pixel footprint");
+    require(destination[15] >= 40 && destination[15] <= 42,
+            "odd mip applies the wider tent footprint");
+}
+
+void test_endpoint_optimization()
+{
+    constexpr int width = 16;
+    constexpr int height = 16;
+    const std::vector<uint8_t> source = make_gradient(width, height, true);
+    std::vector<uint8_t> rg(width * height * 2);
+    for (int pixel = 0; pixel < width * height; ++pixel) {
+        rg[pixel * 2] = source[pixel * 4];
+        rg[pixel * 2 + 1] = source[pixel * 4 + 1];
+    }
+    rgba_surface surface{rg.data(), width, height, width * 2};
+    std::vector<uint8_t> baseline(width * height);
+    std::vector<uint8_t> optimized(width * height);
+    CompressBlocksBC5(&surface, baseline.data());
+    compress_level(source, width, height, optimized.data(), 1);
+
+    double baseline_error = 0.0;
+    double optimized_error = 0.0;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const int source_index = (y * width + x) * 4;
+            if (source[source_index + 3] == 0)
+                continue;
+            const int block_index = ((y / 4) * (width / 4) + x / 4) * 16;
+            const int pixel = (y % 4) * 4 + x % 4;
+            baseline_error += angular_error(
+                    baseline.data() + block_index, pixel, source.data() + source_index);
+            optimized_error += angular_error(
+                    optimized.data() + block_index, pixel, source.data() + source_index);
+        }
+    }
+    require(optimized_error < baseline_error,
+            "optimized endpoints reduce visible angular error");
+}
+
+void test_parallel_normal_generation()
+{
+    constexpr int width = 1024;
+    constexpr int height = 1024;
+    std::vector<int32_t> source(static_cast<std::size_t>(width) * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const uint32_t alpha = (x + y) % 11 == 0 ? 64U : 255U;
+            source[static_cast<std::size_t>(y) * width + x] =
+                    static_cast<int32_t>((alpha << 24) | ((x & 255) << 16)
+                    | ((y & 255) << 8) | ((x + y) & 255));
+        }
+    }
+    std::vector<uint8_t> single_threaded(source.size() * 4);
+    std::vector<uint8_t> parallel(source.size() * 4);
+    generate_normal_map(source.data(), width, height, single_threaded.data(), 1);
+    generate_normal_map(source.data(), width, height, parallel.data(), configured_workers());
+    require(parallel == single_threaded,
+            "parallel normal generation matches single-threaded output");
+    require(parallel[3] == 64 && parallel[7] == 255,
+            "normal generation preserves source alpha");
+
+    for (const auto [thin_width, thin_height] :
+            {std::pair<int, int>{1, 9}, std::pair<int, int>{9, 1}}) {
+        std::vector<int32_t> thin_source(
+                static_cast<std::size_t>(thin_width) * thin_height, 0xff808080U);
+        std::vector<uint8_t> thin_output(thin_source.size() * 4);
+        generate_normal_map(thin_source.data(), thin_width, thin_height,
+                thin_output.data(), configured_workers());
+        require(std::all_of(thin_output.begin(), thin_output.end(),
+                [](uint8_t value) { return value != 0; }),
+                "native normal generation handles one-pixel dimensions");
+    }
 }
 
 } // namespace
@@ -182,6 +253,8 @@ void test_odd_mip_uses_final_edges()
 int main()
 {
     test_odd_mip_uses_final_edges();
+    test_endpoint_optimization();
+    test_parallel_normal_generation();
     run_case("odd-uniform-7x5", 7, 5, make_uniform(7, 5),
             UNIFORM_MAX_ANGLE_DEGREES);
     run_case("thin-transparent-1x9", 1, 9, make_gradient(1, 9, true),

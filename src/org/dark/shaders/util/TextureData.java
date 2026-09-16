@@ -22,7 +22,6 @@ import com.fs.starfarer.api.util.Misc.WeaponSkinType;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.awt.image.RenderedImage;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
@@ -88,6 +87,10 @@ public class TextureData {
     private static BC5Cache.Index bc5CacheIndex;
     private static String bc5CacheIndexDirectory;
     private static final Map<String, BC5Cache.Source> bc5SourceCache = new HashMap<>(1000);
+    private static final long EFFECTIVE_ALPHA_CACHE_LIMIT = 64L * 1024L * 1024L;
+    private static final Map<Integer, EffectiveAlphaTexture> effectiveAlphaCache = new HashMap<>();
+    private static long effectiveAlphaCacheBytes;
+    private static boolean effectiveAlphaCacheActive;
 
     private static int wastedBytesTotal = 0;
     private static final Set<String> consideredSprites = new HashSet<>(1000);
@@ -925,6 +928,9 @@ public class TextureData {
         if (GraphicsLibSettings.autoGenNormals() && isLoadNormal() && !everPerformedAutoGen) {
             BC5Cache.Index index = null;
             boolean completed = false;
+            effectiveAlphaCacheActive = selectedFormat == NormalCacheFormat.BC5;
+            effectiveAlphaCache.clear();
+            effectiveAlphaCacheBytes = 0L;
             try {
                 if (selectedFormat == NormalCacheFormat.BC5) {
                     final String graphicsLibPath = Global.getSettings().getModManager()
@@ -954,6 +960,9 @@ public class TextureData {
                                 "Failed to persist BC5 cache index: " + e.getMessage());
                     }
                 }
+                effectiveAlphaCacheActive = false;
+                effectiveAlphaCache.clear();
+                effectiveAlphaCacheBytes = 0L;
             }
             if (selectedFormat == NormalCacheFormat.PNG) {
                 try {
@@ -2255,6 +2264,11 @@ public class TextureData {
                 Global.getLogger(TextureData.class).log(Level.WARN,
                         "Invalid BC5 cache entry \"" + filePath + "\"; regenerating: "
                         + e.getMessage());
+                if (source == null || bc5Index == null) {
+                    BC5Capabilities.disableForSession(e.getMessage());
+                    format = NormalCacheFormat.PNG;
+                    filePath = filePathForCache(key, type, frame, format);
+                }
             }
         } else if (!invalidateCache) {
             /* Load cache if available */
@@ -2303,17 +2317,16 @@ public class TextureData {
             return null;
         }
 
-        final BufferedImage sourceImage;
-        final byte[] resolvedBytes = source == null ? null : source.takeResolvedBytes();
-        try (InputStream input = resolvedBytes == null
-                ? Global.getSettings().openStream(spritePath)
-                : new ByteArrayInputStream(resolvedBytes)) {
-            sourceImage = (BufferedImage) imageioRead.invoke(input);
-        } catch (Throwable e) {
-            Global.getLogger(TextureData.class).log(Level.ERROR,
-                    "Failed to read source image when generating normal map for " + key
-                    + " (" + type.name() + frameStr + "): " + e.getMessage());
-            return null;
+        BufferedImage sourceImage = source == null ? null : source.takeResolvedImage();
+        if (sourceImage == null) {
+            try (InputStream input = Global.getSettings().openStream(spritePath)) {
+                sourceImage = (BufferedImage) imageioRead.invoke(input);
+            } catch (Throwable e) {
+                Global.getLogger(TextureData.class).log(Level.ERROR,
+                        "Failed to read source image when generating normal map for " + key
+                        + " (" + type.name() + frameStr + "): " + e.getMessage());
+                return null;
+            }
         }
         if (sourceImage == null) {
             Global.getLogger(TextureData.class).log(Level.ERROR,
@@ -2331,110 +2344,26 @@ public class TextureData {
             return null;
         }
         final int trueSize = Math.toIntExact((long) trueWidth * trueHeight * 4L);
-        double avgLuminosity = 0.0;
-        double pixelWeight = 0.0;
-        final ByteBuffer sourceRgbaData = imageToRgba(sourceImage);
-        final ByteBuffer normalRgbaData = ByteBuffer.allocateDirect(trueSize);
-        final double[] heightMap = new double[Math.multiplyExact(trueWidth, trueHeight)];
-        for (int y = 0; y < trueHeight; y++) {
-            for (int x = 0; x < trueWidth; x++) {
-                final int idx = (x + (y * trueWidth)) * 4;
-                final int pixel = x + y * trueWidth;
-                final int alphaByte = sourceRgbaData.get(idx + 3) & 0xff;
-                normalRgbaData.put(idx + 3, (byte) alphaByte);
-
-                final double alpha = alphaByte / 255.0;
-                final double red = ((sourceRgbaData.get(idx) & 0xff) / 255.0) * alpha;
-                final double green = ((sourceRgbaData.get(idx + 1) & 0xff) / 255.0) * alpha;
-                final double blue = ((sourceRgbaData.get(idx + 2) & 0xff) / 255.0) * alpha;
-
-                /* Luminosity = Height; quick and dirty */
-                heightMap[pixel] = Math.max(0.0, Math.min(1.0, Math.sqrt((0.299 * red * red) + (0.587 * green * green) + (0.114 * blue * blue))));
-                avgLuminosity += heightMap[pixel];
-                pixelWeight += alpha;
+        final int[] sourceArgbData = sourceImage.getRGB(
+                0, 0, trueWidth, trueHeight, null, 0, trueWidth);
+        ByteBuffer normalRgbaData = null;
+        if (format == NormalCacheFormat.BC5) {
+            try {
+                normalRgbaData = BC5Encoder.generateNormalMap(
+                        sourceArgbData, trueWidth, trueHeight);
+            } catch (BC5Encoder.EncodingException e) {
+                BC5Capabilities.disableForSession(e.getMessage());
+                Global.getLogger(TextureData.class).log(Level.WARN,
+                        "Native normal-map generation failed for \"" + spritePath
+                        + "\"; using PNG: " + e.getMessage());
+                format = NormalCacheFormat.PNG;
+                filePath = filePathForCache(key, type, frame, format);
             }
         }
-
-        /* Apply an exponentiation to bring the average luminosity close to 0.5, for better consistency of results while preserving details and highs/lows */
-        if (pixelWeight > 1E-6) {
-            avgLuminosity /= pixelWeight;
+        if (normalRgbaData == null) {
+            normalRgbaData = generateNormalMapJava(
+                    sourceArgbData, trueWidth, trueHeight, trueSize);
         }
-        double heightExponent = 1.0;
-        if (avgLuminosity > 1E-6) {
-            heightExponent = Math.log(0.5) / Math.log(avgLuminosity);
-        }
-        avgLuminosity = 0.0;
-        for (int y = (trueHeight - 1); y >= 0; y--) {
-            for (int x = 0; x < trueWidth; x++) {
-                final int pixel = x + y * trueWidth;
-                heightMap[pixel] = Math.pow(heightMap[pixel], heightExponent);
-                avgLuminosity += heightMap[pixel];
-            }
-        }
-
-        /* Calculate average (root mean squared) contrast of the height map, which we can use to bring it to a
-         * standarized 0.5 luminosity and ~0.29 contrast.  Then fade (strongly) laterally and fade (not so strongly)
-         * longitudinally to approximate the geometry of most ships.
-         */
-        if (pixelWeight > 1E-6) {
-            avgLuminosity /= pixelWeight;
-        }
-        double rmsContrast = 0.0;
-        for (int y = (trueHeight - 1); y >= 0; y--) {
-            for (int x = 0; x < trueWidth; x++) {
-                final int idx = (x + (y * trueWidth)) * 4;
-                final byte alphaByte = normalRgbaData.get(idx + 3);
-                final double alpha = (alphaByte < 0 ? alphaByte + 256 : alphaByte) / 255.0;
-                final double deviation = heightMap[x + y * trueWidth] - avgLuminosity;
-                rmsContrast += deviation * deviation * alpha;
-            }
-        }
-        double heightMult = 1.0;
-        if (pixelWeight > 1E-6) {
-            rmsContrast = Math.sqrt(rmsContrast / pixelWeight);
-            if (rmsContrast > 1E-6) {
-                heightMult = (Math.sqrt(3.0) / 6.0) / rmsContrast;
-            }
-        }
-        final double heightBias = 0.5 - (avgLuminosity * heightMult);
-        for (int y = (trueHeight - 1); y >= 0; y--) {
-            for (int x = 0; x < trueWidth; x++) {
-                final double xRatio = spriteAxisRatio(trueWidth, x);
-                final double yRatio = spriteAxisRatio(trueHeight, y);
-                final double crossFade = Math.sqrt(1.0 - (1.75 * Math.abs(xRatio - 0.5))) * Math.sqrt(1.0 - Math.abs(yRatio - 0.5));
-                final int pixel = x + y * trueWidth;
-                heightMap[pixel] = ((((heightMap[pixel] * heightMult) + heightBias) * crossFade) + (crossFade - 0.25)) / 1.75;
-            }
-        }
-
-        /* Two-step blur kernel to soften the height map and suggest medium-sized geometries; reasonably fast for decent results */
-        final double[] blurHeightMap = new double[heightMap.length];
-        for (int x = 0; x < trueWidth; x++) {
-            for (int y = (trueHeight - 1); y >= 0; y--) {
-                final int pixel = x + y * trueWidth;
-                blurHeightMap[pixel] = heightMap[pixel] * BLUR_KERNEL[0];
-                for (int i = 1; i < BLUR_KERNEL.length; i++) {
-                    final int x1 = Math.max(0, x - i);
-                    blurHeightMap[pixel] += heightMap[x1 + y * trueWidth] * BLUR_KERNEL[i];
-                    final int x2 = Math.min(trueWidth - 1, x + i);
-                    blurHeightMap[pixel] += heightMap[x2 + y * trueWidth] * BLUR_KERNEL[i];
-                }
-            }
-        }
-        for (int x = 0; x < trueWidth; x++) {
-            for (int y = (trueHeight - 1); y >= 0; y--) {
-                final int pixel = x + y * trueWidth;
-                heightMap[pixel] = blurHeightMap[pixel] * BLUR_KERNEL[0];
-                for (int i = 1; i < BLUR_KERNEL.length; i++) {
-                    final int y1 = Math.max(0, y - i);
-                    heightMap[pixel] += blurHeightMap[x + y1 * trueWidth] * BLUR_KERNEL[i];
-                    final int y2 = Math.min(trueHeight - 1, y + i);
-                    heightMap[pixel] += blurHeightMap[x + y2 * trueWidth] * BLUR_KERNEL[i];
-                }
-            }
-        }
-
-        heightMapToNormalMap(heightMap, trueWidth, trueHeight, normalRgbaData);
 
         if (format == NormalCacheFormat.BC5) {
             boolean reserved = false;
@@ -2454,6 +2383,7 @@ public class TextureData {
                 if (format != NormalCacheFormat.BC5) {
                     throw new BC5CacheLimitException();
                 }
+                applyEffectiveAlpha(sprite, normalRgbaData, trueWidth, trueHeight);
                 final byte[] sourceFingerprint = source.sha256();
                 final BC5Encoder.EncodedData encoded = encodeNormalMapBC5(normalRgbaData,
                         trueWidth, trueHeight);
@@ -2649,12 +2579,31 @@ public class TextureData {
         if (cached != null) {
             return cached;
         }
-        final BC5Cache.Source source;
-        try (InputStream input = Global.getSettings().openStream(normalizedPath)) {
-            source = BC5Cache.Source.fromResolvedResource(normalizedPath, input);
-        }
+        final BufferedImage image = readSourceImage(normalizedPath);
+        final BC5Cache.Source source = BC5Cache.Source.fromResolvedImage(
+                normalizedPath, image);
         bc5SourceCache.put(normalizedPath, source);
         return source;
+    }
+
+    private static BufferedImage readSourceImage(String path) throws IOException {
+        try {
+            final Class<?> imageIoClass = Class.forName("javax.imageio.ImageIO", true,
+                    Class.class.getClassLoader());
+            final MethodHandle imageioRead = MethodHandles.lookup().findStatic(imageIoClass,
+                    "read", MethodType.methodType(BufferedImage.class, InputStream.class));
+            try (InputStream input = Global.getSettings().openStream(path)) {
+                final BufferedImage image = (BufferedImage) imageioRead.invoke(input);
+                if (image == null) {
+                    throw new IOException("Unsupported source image: " + path);
+                }
+                return image;
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IOException("Could not decode source image: " + path, e);
+        }
     }
 
     private static BC5Cache.Index getBC5Index(String directory) throws IOException {
@@ -2752,6 +2701,134 @@ public class TextureData {
     private static final class BC5CacheLimitException extends Exception {
     }
 
+    private static final class EffectiveAlphaTexture {
+
+        final int width;
+        final int height;
+        final byte[] alpha;
+
+        EffectiveAlphaTexture(int width, int height, byte[] alpha) {
+            this.width = width;
+            this.height = height;
+            this.alpha = alpha;
+        }
+    }
+
+    static ByteBuffer generateNormalMapJava(int[] sourceArgb, int width, int height,
+            int outputSize) {
+        final ByteBuffer normalRgba = ByteBuffer.allocateDirect(outputSize);
+        final double[] heightMap = new double[Math.multiplyExact(width, height)];
+        double averageLuminosity = 0.0;
+        double pixelWeight = 0.0;
+        for (int pixel = 0; pixel < sourceArgb.length; ++pixel) {
+            final int argb = sourceArgb[pixel];
+            final int alphaByte = argb >>> 24;
+            normalRgba.put(pixel * 4 + 3, (byte) alphaByte);
+            final double alpha = alphaByte / 255.0;
+            final double red = ((argb >>> 16) & 0xff) / 255.0 * alpha;
+            final double green = ((argb >>> 8) & 0xff) / 255.0 * alpha;
+            final double blue = (argb & 0xff) / 255.0 * alpha;
+            heightMap[pixel] = Math.max(0.0, Math.min(1.0,
+                    Math.sqrt(0.299 * red * red + 0.587 * green * green
+                            + 0.114 * blue * blue)));
+            averageLuminosity += heightMap[pixel];
+            pixelWeight += alpha;
+        }
+
+        if (pixelWeight > 1E-6) {
+            averageLuminosity /= pixelWeight;
+        }
+        final double heightExponent = averageLuminosity > 1E-6
+                ? Math.log(0.5) / Math.log(averageLuminosity) : 1.0;
+        averageLuminosity = 0.0;
+        for (int y = height - 1; y >= 0; --y) {
+            for (int x = 0; x < width; ++x) {
+                final int pixel = x + y * width;
+                heightMap[pixel] = Math.pow(heightMap[pixel], heightExponent);
+                averageLuminosity += heightMap[pixel];
+            }
+        }
+        if (pixelWeight > 1E-6) {
+            averageLuminosity /= pixelWeight;
+        }
+
+        double rmsContrast = 0.0;
+        for (int y = height - 1; y >= 0; --y) {
+            for (int x = 0; x < width; ++x) {
+                final int pixel = x + y * width;
+                final double alpha = (sourceArgb[pixel] >>> 24) / 255.0;
+                final double deviation = heightMap[pixel] - averageLuminosity;
+                rmsContrast += deviation * deviation * alpha;
+            }
+        }
+        double heightMultiplier = 1.0;
+        if (pixelWeight > 1E-6) {
+            rmsContrast = Math.sqrt(rmsContrast / pixelWeight);
+            if (rmsContrast > 1E-6) {
+                heightMultiplier = (Math.sqrt(3.0) / 6.0) / rmsContrast;
+            }
+        }
+        final double heightBias = 0.5 - averageLuminosity * heightMultiplier;
+        for (int y = height - 1; y >= 0; --y) {
+            final double yRatio = spriteAxisRatio(height, y);
+            final double longitudinalFade = Math.sqrt(1.0 - Math.abs(yRatio - 0.5));
+            for (int x = 0; x < width; ++x) {
+                final double xRatio = spriteAxisRatio(width, x);
+                final double crossFade = Math.sqrt(
+                        1.0 - 1.75 * Math.abs(xRatio - 0.5)) * longitudinalFade;
+                final int pixel = x + y * width;
+                heightMap[pixel] = (((heightMap[pixel] * heightMultiplier + heightBias)
+                        * crossFade) + (crossFade - 0.25)) / 1.75;
+            }
+        }
+
+        final double[] blurredHeightMap = new double[heightMap.length];
+        for (int y = height - 1; y >= 0; --y) {
+            final int row = y * width;
+            for (int x = 0; x < width; ++x) {
+                final int pixel = row + x;
+                double value = heightMap[pixel] * BLUR_KERNEL[0];
+                if (x >= BLUR_KERNEL.length - 1 && x + BLUR_KERNEL.length <= width) {
+                    for (int offset = 1; offset < BLUR_KERNEL.length; ++offset) {
+                        value += (heightMap[pixel - offset] + heightMap[pixel + offset])
+                                * BLUR_KERNEL[offset];
+                    }
+                } else {
+                    for (int offset = 1; offset < BLUR_KERNEL.length; ++offset) {
+                        value += heightMap[row + Math.max(0, x - offset)]
+                                * BLUR_KERNEL[offset];
+                        value += heightMap[row + Math.min(width - 1, x + offset)]
+                                * BLUR_KERNEL[offset];
+                    }
+                }
+                blurredHeightMap[pixel] = value;
+            }
+        }
+        for (int y = height - 1; y >= 0; --y) {
+            for (int x = 0; x < width; ++x) {
+                final int pixel = x + y * width;
+                double value = blurredHeightMap[pixel] * BLUR_KERNEL[0];
+                if (y >= BLUR_KERNEL.length - 1 && y + BLUR_KERNEL.length <= height) {
+                    for (int offset = 1; offset < BLUR_KERNEL.length; ++offset) {
+                        value += (blurredHeightMap[pixel - offset * width]
+                                + blurredHeightMap[pixel + offset * width])
+                                * BLUR_KERNEL[offset];
+                    }
+                } else {
+                    for (int offset = 1; offset < BLUR_KERNEL.length; ++offset) {
+                        value += blurredHeightMap[x + Math.max(0, y - offset) * width]
+                                * BLUR_KERNEL[offset];
+                        value += blurredHeightMap[x + Math.min(height - 1, y + offset) * width]
+                                * BLUR_KERNEL[offset];
+                    }
+                }
+                heightMap[pixel] = value;
+            }
+        }
+        heightMapToNormalMap(heightMap, width, height, normalRgba);
+        return normalRgba;
+    }
+
     static ByteBuffer imageToRgba(BufferedImage image) {
         final int width = image.getWidth();
         final int height = image.getHeight();
@@ -2766,6 +2843,58 @@ public class TextureData {
             rgba.put(index + 3, (byte) (argb[pixel] >>> 24));
         }
         return rgba;
+    }
+
+    private static void applyEffectiveAlpha(SpriteAPI sprite, ByteBuffer rgba,
+            int width, int height) {
+        final int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        try {
+            sprite.bindTexture();
+            final int textureId = sprite.getTextureId();
+            EffectiveAlphaTexture effectiveAlpha = effectiveAlphaCacheActive
+                    ? effectiveAlphaCache.get(textureId) : null;
+            if (effectiveAlpha == null) {
+                final int textureWidth = GL11.glGetTexLevelParameteri(
+                        GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
+                final int textureHeight = GL11.glGetTexLevelParameteri(
+                        GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+                if (textureWidth < 1 || textureHeight < 1
+                        || (long) textureWidth * textureHeight * 4L > Integer.MAX_VALUE) {
+                    return;
+                }
+                final int pixelCount = Math.multiplyExact(textureWidth, textureHeight);
+                final ByteBuffer texture = ByteBuffer.allocateDirect(
+                        Math.multiplyExact(pixelCount, 4));
+                GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                        GL11.GL_UNSIGNED_BYTE, texture);
+                final byte[] alpha = new byte[pixelCount];
+                for (int pixel = 0; pixel < pixelCount; ++pixel) {
+                    alpha[pixel] = texture.get(pixel * 4 + 3);
+                }
+                effectiveAlpha = new EffectiveAlphaTexture(textureWidth, textureHeight, alpha);
+                if (effectiveAlphaCacheActive && textureId != 0
+                        && alpha.length <= EFFECTIVE_ALPHA_CACHE_LIMIT - effectiveAlphaCacheBytes) {
+                    effectiveAlphaCache.put(textureId, effectiveAlpha);
+                    effectiveAlphaCacheBytes += alpha.length;
+                }
+            }
+            for (int y = 0; y < height; ++y) {
+                final float v = sprite.getTexY()
+                        + ((y + 0.5f) / height) * sprite.getTexHeight();
+                final int sourceY = Math.max(0, Math.min(effectiveAlpha.height - 1,
+                        (int) Math.floor(v * effectiveAlpha.height)));
+                for (int x = 0; x < width; ++x) {
+                    final float u = sprite.getTexX()
+                            + ((x + 0.5f) / width) * sprite.getTexWidth();
+                    final int sourceX = Math.max(0, Math.min(effectiveAlpha.width - 1,
+                            (int) Math.floor(u * effectiveAlpha.width)));
+                    rgba.put((x + y * width) * 4 + 3,
+                            effectiveAlpha.alpha[sourceX + sourceY * effectiveAlpha.width]);
+                }
+            }
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousTexture);
+        }
     }
 
     private static void heightMapToNormalMap(double[] heightMap, int width, int height,
