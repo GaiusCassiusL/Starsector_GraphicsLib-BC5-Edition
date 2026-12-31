@@ -1,5 +1,6 @@
 /build/
 /dist/
+/GraphicsLib-*.zip
 /src/jars/Graphics.jar
 /src/javadoc/
 /src/cache/

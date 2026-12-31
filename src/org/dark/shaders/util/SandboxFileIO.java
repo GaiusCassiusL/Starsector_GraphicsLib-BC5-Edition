@@ -26,7 +26,7 @@ final class SandboxFileIO {
     private static final MethodHandle IS_DIRECTORY;
     private static final MethodHandle MKDIRS;
     private static final MethodHandle DELETE;
-    private static final MethodHandle LIST_FILES;
+    private static final MethodHandle LIST_NAMES;
     private static final MethodHandle LENGTH;
     private static final MethodHandle LAST_MODIFIED;
     private static final MethodHandle RANDOM_ACCESS_FILE_CONSTRUCTOR;
@@ -46,7 +46,7 @@ final class SandboxFileIO {
         try {
             final ClassLoader bootstrap = Class.class.getClassLoader();
             FILE_CLASS = Class.forName("java.io.File", false, bootstrap);
-            final Class<?> fileArrayClass = Class.forName("[Ljava.io.File;", false, bootstrap);
+
             RANDOM_ACCESS_FILE_CLASS = Class.forName("java.io.RandomAccessFile", false, bootstrap);
             final Class<?> pathClass = Class.forName("java.nio.file.Path", false, bootstrap);
             final Class<?> filesClass = Class.forName("java.nio.file.Files", false, bootstrap);
@@ -77,8 +77,8 @@ final class SandboxFileIO {
                     MethodType.methodType(boolean.class));
             DELETE = lookup.findVirtual(FILE_CLASS, "delete",
                     MethodType.methodType(boolean.class));
-            LIST_FILES = lookup.findVirtual(FILE_CLASS, "listFiles",
-                    MethodType.methodType(fileArrayClass));
+            LIST_NAMES = lookup.findVirtual(FILE_CLASS, "list",
+                    MethodType.methodType(String[].class));
             LENGTH = lookup.findVirtual(FILE_CLASS, "length",
                     MethodType.methodType(long.class));
             LAST_MODIFIED = lookup.findVirtual(FILE_CLASS, "lastModified",
@@ -379,10 +379,10 @@ final class SandboxFileIO {
             return result;
         }
         try {
-            final Object[] files = (Object[]) LIST_FILES.invoke(FILE_CONSTRUCTOR.invoke(directory));
+            final String[] files = (String[]) LIST_NAMES.invoke(FILE_CONSTRUCTOR.invoke(directory));
             if (files != null) {
-                for (Object file : files) {
-                    result.add((String) GET_CANONICAL_PATH.invoke(file));
+                for (String name : files) {
+                    result.add(directory + "/" + name);
                 }
             }
             return result;

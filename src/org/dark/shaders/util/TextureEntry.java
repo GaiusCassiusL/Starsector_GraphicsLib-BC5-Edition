@@ -15,6 +15,9 @@ public class TextureEntry {
     public SpriteAPI sprite;
     public final String spriteName;
     public String sourceName;
+    String generationKey;
+    TextureData.ObjectType generationType;
+    int generationFrame;
     public final float magnitude;
     public final boolean autoGen;
     public boolean validToLoad;
@@ -67,6 +70,9 @@ public class TextureEntry {
                 entry.alwaysPreload, entry.textureId, entry.storage, false, entry.width, entry.height,
                 entry.mipCount, entry.vramSize);
         sourceName = entry.sourceName;
+        generationKey = entry.generationKey;
+        generationType = entry.generationType;
+        generationFrame = entry.generationFrame;
     }
 
     public TextureEntry() {

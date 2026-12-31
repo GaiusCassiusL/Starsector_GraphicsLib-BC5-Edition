@@ -2,10 +2,10 @@
     "id": "shaderLib",
     "name": "zz GraphicsLib",
     "author": "DarkRevenant",
-    "version": "1.12.2",
+    "version": "1.12.3",
     "utility": "true",
-    "description": "An arcane tome of black magic and sorcery.",
-    "gameVersion": "0.98a-RC8",
+    "description": "Unofficial BC5 Edition of GraphicsLib with incremental normal-map caching and core weapon and missile map preloading.",
+    "gameVersion": "0.98.5a-RC8",
     "jars":["jars/Graphics.jar"],
     "modPlugin":"org.dark.shaders.ShaderModPlugin",
     "dependencies": [

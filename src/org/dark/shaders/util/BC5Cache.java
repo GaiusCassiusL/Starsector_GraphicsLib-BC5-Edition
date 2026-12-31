@@ -1,8 +1,6 @@
 package org.dark.shaders.util;
 
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -116,7 +114,7 @@ public final class BC5Cache {
         final ByteBuffer fileData = SandboxFileIO.readDirect(file, digest);
         final long fileSize = fileData.remaining();
         if (fileSize < HEADER_SIZE) {
-            throw new EOFException("Truncated DDS header");
+            throw new IOException("Truncated DDS header");
         }
         if (!MessageDigest.isEqual(expectedFileFingerprint, digest.digest())) {
             throw new IOException("DDS file checksum mismatch");
@@ -293,19 +291,19 @@ public final class BC5Cache {
     }
 
     public static void cleanupParts(String directory) throws IOException {
-        for (String file : SandboxFileIO.list(directory)) {
-            if (SandboxFileIO.name(file).endsWith(".part")) {
-                SandboxFileIO.deleteIfExists(file);
+        for (String path : SandboxFileIO.list(directory)) {
+            if (path.endsWith(".part") && SandboxFileIO.isFile(path)) {
+                SandboxFileIO.deleteIfExists(path);
             }
         }
     }
 
     public static void clear(String directory) throws IOException {
-        for (String file : SandboxFileIO.list(directory)) {
-            final String name = SandboxFileIO.name(file);
-            if ("index.json".equals(name) || name.endsWith(".dds")
-                    || name.endsWith(".invalid") || name.endsWith(".part")) {
-                SandboxFileIO.deleteIfExists(file);
+        for (String path : SandboxFileIO.list(directory)) {
+            String name = SandboxFileIO.name(path);
+            if (("index.json".equals(name) || name.endsWith(".dds")
+                    || name.endsWith(".invalid") || name.endsWith(".part")) && SandboxFileIO.isFile(path)) {
+                SandboxFileIO.deleteIfExists(path);
             }
         }
     }
@@ -482,7 +480,7 @@ public final class BC5Cache {
         }
 
         static Source fromResolvedResource(String path, InputStream input) throws IOException {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            ByteBuffer output = ByteBuffer.allocate(64 * 1024);
             final MessageDigest digest = BC5Cache.sha256();
             final byte[] chunk = new byte[64 * 1024];
             int read;
@@ -490,15 +488,28 @@ public final class BC5Cache {
                 if (read > 0) {
                     digest.update(chunk, 0, read);
                     if (output != null) {
-                        if (output.size() <= MAX_REUSABLE_SOURCE_BYTES - read) {
-                            output.write(chunk, 0, read);
+                        if (output.position() <= MAX_REUSABLE_SOURCE_BYTES - read) {
+                            if (output.remaining() < read) {
+                                final int capacity = Math.min(MAX_REUSABLE_SOURCE_BYTES,
+                                        Math.max(output.capacity() * 2, output.position() + read));
+                                final ByteBuffer expanded = ByteBuffer.allocate(capacity);
+                                output.flip();
+                                expanded.put(output);
+                                output = expanded;
+                            }
+                            output.put(chunk, 0, read);
                         } else {
                             output = null;
                         }
                     }
                 }
             }
-            final byte[] bytes = output == null ? null : output.toByteArray();
+            byte[] bytes = null;
+            if (output != null) {
+                bytes = new byte[output.position()];
+                output.flip();
+                output.get(bytes);
+            }
             return new Source("", "", path, null, digest.digest(), bytes);
         }
 
@@ -526,6 +537,10 @@ public final class BC5Cache {
             return image;
         }
 
+        synchronized BufferedImage peekResolvedImage() {
+            return resolvedImage;
+        }
+
         public byte[] sha256() throws IOException {
             if (knownSha256 != null) {
                 return knownSha256.clone();
@@ -550,12 +565,25 @@ public final class BC5Cache {
         private long selectedBytes;
         private boolean deferWrites;
         private boolean dirty;
+        private String environmentFingerprint;
+        private String providers;
+
+        String providerSnapshot() {
+            return providers;
+        }
+
+        void providerSnapshot(String snapshot) throws IOException {
+            if (!java.util.Objects.equals(providers, snapshot)) {
+                providers = snapshot;
+                changed();
+            }
+        }
 
         public Index(String cacheDirectory) throws IOException {
             SandboxFileIO.createDirectories(cacheDirectory);
-            cleanupParts(cacheDirectory);
             file = SandboxFileIO.child(cacheDirectory, "index.json");
             read();
+            cleanupParts(cacheDirectory);
         }
 
         public byte[] validFileFingerprint(String cacheFile, Source source,
@@ -593,6 +621,47 @@ public final class BC5Cache {
             record.sourceModified = source.modified;
             changed();
             return admitExisting(cacheFile, cacheName, record);
+        }
+
+        public boolean matchesEnvironment(byte[] fingerprint) {
+            requireFingerprint(fingerprint);
+            return hex(fingerprint).equals(environmentFingerprint);
+        }
+
+        public void setEnvironment(byte[] fingerprint) throws IOException {
+            requireFingerprint(fingerprint);
+            final String value = hex(fingerprint);
+            if (!value.equals(environmentFingerprint)) {
+                environmentFingerprint = value;
+                changed();
+            }
+        }
+
+        public void clearEnvironment() throws IOException {
+            if (environmentFingerprint != null && !environmentFingerprint.isEmpty()) {
+                environmentFingerprint = null;
+                changed();
+            }
+        }
+
+        public CachedEntry cachedEntry(String cacheFile, String sourcePath,
+                byte[] generationFingerprint, int mipPolicy) throws IOException {
+            requireFingerprint(generationFingerprint);
+            final String cacheName = SandboxFileIO.name(cacheFile);
+            final Record record = records.get(cacheName);
+            if (record == null || !SandboxFileIO.isFile(cacheFile)
+                    || record.schema != SCHEMA_VERSION || record.abi != BC5Encoder.ABI_VERSION
+                    || record.generationVersion != NORMAL_GENERATION_VERSION
+                    || record.mipPolicy != mipPolicy || !sourcePath.equals(record.sourcePath)
+                    || !hex(generationFingerprint).equals(record.generationFingerprint)) {
+                return null;
+            }
+            final int mips = mipPolicy == BC5Encoder.MIP_FULL_CHAIN
+                    ? 32 - Integer.numberOfLeadingZeros(Math.max(record.width, record.height)) : 1;
+            validateLayout(record.width, record.height, mips);
+            final byte[] fingerprint = admitExisting(cacheFile, cacheName, record);
+            return fingerprint == null ? null
+                    : new CachedEntry(record.width, record.height, mips, fingerprint);
         }
 
         private byte[] admitExisting(String cacheFile, String cacheName, Record record)
@@ -709,22 +778,25 @@ public final class BC5Cache {
                     iterator.hasNext();) {
                 final Map.Entry<String, Record> entry = iterator.next();
                 final String cacheFile = safeCacheFile(directory, entry.getKey());
+                if (cacheFile != null) {
+                    SandboxFileIO.deleteIfExists(cacheFile + ".invalid");
+                }
                 if (cacheFile == null || !seen.contains(entry.getKey())
                         || !SandboxFileIO.isFile(cacheFile)) {
                     if (cacheFile != null) {
                         SandboxFileIO.deleteIfExists(cacheFile);
+                        SandboxFileIO.deleteIfExists(cacheFile + ".part");
+                        SandboxFileIO.deleteIfExists(cacheFile + ".invalid");
                     }
                     iterator.remove();
                     dirty = true;
                 }
             }
-
-            final Set<String> indexed = new HashSet<>(records.keySet());
-            for (String cacheFile : SandboxFileIO.list(directory)) {
-                final String name = SandboxFileIO.name(cacheFile);
-                if ((name.endsWith(".dds") && !indexed.contains(name))
-                        || name.endsWith(".invalid")) {
-                    SandboxFileIO.deleteIfExists(cacheFile);
+            for (String path : SandboxFileIO.list(directory)) {
+                String name = SandboxFileIO.name(path);
+                if ((name.endsWith(".invalid") || (name.endsWith(".dds") && !records.containsKey(name)))
+                        && SandboxFileIO.isFile(path)) {
+                    SandboxFileIO.deleteIfExists(path);
                 }
             }
         }
@@ -763,6 +835,15 @@ public final class BC5Cache {
                 if (root.optInt("schemaVersion", -1) != SCHEMA_VERSION) {
                     throw new JSONException("Unsupported BC5 index schema");
                 }
+                environmentFingerprint = root.optString("environmentFingerprint", "");
+                String snapshot = root.optString("providerData", "");
+                if (!environmentFingerprint.isEmpty() && !snapshot.isEmpty()
+                        && hex(fingerprint(environmentFingerprint + snapshot)).equals(root.optString("providerDigest", ""))) {
+                    providers = snapshot;
+                } else if (root.has("providerData") || root.has("providerDigest")) {
+                    // Only genuine legacy indexes can migrate without checking source sprites.
+                    environmentFingerprint = null;
+                }
                 final JSONObject entries = root.optJSONObject("entries");
                 if (entries == null) {
                     return;
@@ -776,6 +857,8 @@ public final class BC5Cache {
                 }
             } catch (JSONException | RuntimeException e) {
                 quarantine(file);
+                providers = null;
+                environmentFingerprint = null;
                 records.clear();
             }
         }
@@ -784,6 +867,13 @@ public final class BC5Cache {
             try {
                 final JSONObject root = new JSONObject();
                 root.put("schemaVersion", SCHEMA_VERSION);
+                if (environmentFingerprint != null) {
+                    root.put("environmentFingerprint", environmentFingerprint);
+                    if (providers != null) {
+                        root.put("providerData", providers);
+                        root.put("providerDigest", hex(fingerprint(environmentFingerprint + providers)));
+                    }
+                }
                 final JSONObject entries = new JSONObject();
                 for (Map.Entry<String, Record> entry : records.entrySet()) {
                     entries.put(entry.getKey(), entry.getValue().toJson());
@@ -794,6 +884,20 @@ public final class BC5Cache {
             } catch (JSONException e) {
                 throw new IOException("Could not serialize BC5 index", e);
             }
+        }
+    }
+
+    public static final class CachedEntry {
+        public final int width;
+        public final int height;
+        public final int mipCount;
+        public final byte[] fileFingerprint;
+
+        private CachedEntry(int width, int height, int mipCount, byte[] fileFingerprint) {
+            this.width = width;
+            this.height = height;
+            this.mipCount = mipCount;
+            this.fileFingerprint = fileFingerprint;
         }
     }
 

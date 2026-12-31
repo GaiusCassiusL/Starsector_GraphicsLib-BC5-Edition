@@ -73,6 +73,7 @@ public final class BC5CacheTest {
             testPersistenceAndSelectiveInvalidation(root);
             testInterruptedWriteAndStaleParts(root);
             testCacheMaintenance(root);
+            testProviders(root);
             testPngFallback();
             testSourceImageChannels();
             testDegenerateSpriteAxes();
@@ -84,6 +85,47 @@ public final class BC5CacheTest {
             deleteTree(root);
         }
         System.out.println("BC5CacheTest: PASS (" + tests + " assertions)");
+    }
+
+    private static void testProviders(Path root) throws Exception {
+        Path base = Files.createDirectory(root.resolve("base"));
+        Path extra = Files.createDirectory(root.resolve("extra"));
+        Files.createFile(base.resolve("sprite.png"));
+        SpriteProviders.Root a = new SpriteProviders.Root("a", "1", base.toString());
+        SpriteProviders.Root b = new SpriteProviders.Root("b", "1", extra.toString());
+        SpriteProviders initial = new SpriteProviders(Arrays.asList(a), "game", null);
+        check(!initial.reuse("sprite.png"), "initial validation");
+        String snapshot = initial.encode();
+        Path cache = Files.createDirectory(root.resolve("providers"));
+        BC5Cache.Index index = new BC5Cache.Index(cache.toString());
+        byte[] environment = BC5Cache.fingerprint("environment");
+        index.beginBatch();
+        index.providerSnapshot(snapshot);
+        index.setEnvironment(environment);
+        index.endBatch();
+        index = new BC5Cache.Index(cache.toString());
+        check(snapshot.equals(index.providerSnapshot()), "provider snapshot round trip");
+        Path file = cache.resolve("index.json");
+        Files.writeString(file, Files.readString(file).replace("providerDigest", "missingDigest"));
+        index = new BC5Cache.Index(cache.toString());
+        check(index.providerSnapshot() == null && !index.matchesEnvironment(environment),
+                "damaged snapshot cannot use legacy migration");
+        SpriteProviders added = new SpriteProviders(Arrays.asList(a, b), "game", snapshot);
+        check(added.reuse("sprite.png"), "unrelated mod preserves cache");
+        Files.createFile(extra.resolve("sprite.png"));
+        SpriteProviders override = new SpriteProviders(Arrays.asList(a, b), "game", snapshot);
+        check(!override.reuse("sprite.png"), "new override invalidates cache");
+        check(!override.reuse("sprite.png"), "second lookup retains invalidation");
+        check(!new SpriteProviders(Arrays.asList(b, a), "game", override.encode()).reuse("sprite.png"),
+                "provider order matters");
+        check(!new SpriteProviders(Arrays.asList(a), "new game", snapshot).reuse("sprite.png"),
+                "game version matters");
+        check(!new SpriteProviders(Arrays.asList(a), "game", "bad").reuse("sprite.png"),
+                "malformed snapshot forces validation");
+        check(TextureData.preloadCoreWeaponMap("data/lights/core_texture_data.csv",
+                "graphics/shaders/maps/missiles/a.png"), "core missile preload");
+        check(!TextureData.preloadCoreWeaponMap("custom.csv", "graphics/shaders/weapons/a.png"),
+                "custom maps keep their preload policy");
     }
 
     private static void testSourceImageChannels() {

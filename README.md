@@ -6,11 +6,23 @@
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
+## 1.12.3 installation
+
+Extract the Windows package into Starsector's mods directory. Back up the old folder outside mods
+and keep only one GraphicsLib installation enabled. Preserve custom settings and the existing
+BC5 cache if desired. This fork does not register with the upstream version checker.
+
+The first BC5 pass inventories sprite providers. Later launches reuse entries whose ordered
+providers are unchanged. Changes to provider versions, paths, overrides or load order can trigger
+selective validation. When editing sprites in place, bump the mod version or clear the BC5 cache
+with Starsector closed. Core weapon and missile shader maps are preloaded even with general
+map preloading disabled.
+
 ## Requirements
 
 - JDK 21
 - Apache Ant 1.10+
-- Starsector 0.98a libraries
+- Starsector 0.98.5a libraries
 - LazyLib 3.0.0
 - LunaLib 2.0.5
 
@@ -82,7 +94,7 @@ Local inventory on 2026-09-14:
 
 | Component | Available version | Integration result |
 |---|---:|---|
-| GraphicsLib | 1.12.1 installed; this worktree is 1.12.2 | Not run in Starsector |
+| GraphicsLib | 1.12.1 installed during the original compatibility run | Not run in Starsector |
 | Fast Rendering | Unavailable | Not run |
 | VRAM Optimizer | 1.0.43 folder (`mod_info.json` has no parseable version) | Not run |
 | Starsector Prepatcher | 0.18.4 | Not run |

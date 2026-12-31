@@ -10,7 +10,7 @@
 <project name="Graphics" default="default" basedir=".">
     <description>Builds, tests, and runs the project Graphics.</description>
     <import file="nbproject/build-impl.xml"/>
-    <property name="graphicslib.version" value="1.12.2"/>
+    <property name="graphicslib.version" value="1.12.3"/>
     <property name="release.output.dir" location="dist"/>
     <property name="release.stage.dir" location="build/release"/>
     <property name="release.jar" location="dist/Graphics.jar"/>
@@ -143,12 +143,18 @@
         <copy todir="${windows.stage.dir}">
             <fileset dir="src">
                 <exclude name="native/**"/>
+                <exclude name="cache/**"/>
+                <exclude name="javadoc/**"/>
+                <exclude name="org/**/*.java"/>
                 <exclude name="jars/Graphics.jar"/>
             </fileset>
         </copy>
         <copy todir="${linux.stage.dir}">
             <fileset dir="src">
                 <exclude name="native/**"/>
+                <exclude name="cache/**"/>
+                <exclude name="javadoc/**"/>
+                <exclude name="org/**/*.java"/>
                 <exclude name="jars/Graphics.jar"/>
             </fileset>
         </copy>
@@ -179,12 +185,18 @@
                   todir="${release.stage.dir}/checksums/windows">
             <fileset dir="${windows.stage.dir}">
                 <exclude name="native/**"/>
+                <exclude name="cache/**"/>
+                <exclude name="javadoc/**"/>
+                <exclude name="org/**/*.java"/>
             </fileset>
         </checksum>
         <checksum algorithm="SHA-256" totalproperty="linux.non-native.sha256"
                   todir="${release.stage.dir}/checksums/linux">
             <fileset dir="${linux.stage.dir}">
                 <exclude name="native/**"/>
+                <exclude name="cache/**"/>
+                <exclude name="javadoc/**"/>
+                <exclude name="org/**/*.java"/>
             </fileset>
         </checksum>
         <condition property="release.non-native.identical">
