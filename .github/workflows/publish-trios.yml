@@ -1,0 +1,69 @@
+name: Publish TriOS feed
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stable-trios-feed
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify the latest public ZIP and update the stable branch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $api = "$env:GITHUB_API_URL/repos/$repo"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $release = Invoke-RestMethod "$api/releases/latest" -Headers $headers
+          $tag = $release.tag_name
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Unexpected tag $tag" }
+          $version = $tag.Substring(1)
+          $zipName = "GraphicsLib-$version.zip"
+          $raw = "https://raw.githubusercontent.com/$repo"
+          $download = "https://github.com/$repo/releases/download/$tag"
+          foreach ($name in 'graphicsLib.version', $zipName) {
+            $asset = $release.assets | Where-Object name -CEQ $name
+            if ($asset.state -ne 'uploaded') { throw "Missing $name on $tag" }
+            Invoke-WebRequest "$download/$name" -OutFile $name -MaximumRetryCount 3
+            if ("sha256:$((Get-FileHash $name).Hash)" -ne $asset.digest) { throw "Invalid $name" }
+          }
+
+          $feed = Get-Content graphicsLib.version -Raw | ConvertFrom-Json
+          $v = $feed.modVersion
+          if ("$($v.major).$($v.minor).$($v.patch)" -cne $version -or
+              $feed.masterVersionFile -cne "$raw/stable/graphicsLib.version" -or
+              $feed.directDownloadURL -cne "$download/$zipName" -or
+              $feed.changelogURL -cne "$raw/$tag/src/changelog.txt") { throw "Invalid feed for $tag" }
+
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipName).Path)
+          try {
+            $root = 'GraphicsLib-BC5-Edition'
+            foreach ($file in 'jars/Graphics.jar', 'native/windows-x86_64/graphicslib_bc5.dll', 'native/linux-x86_64/libgraphicslib_bc5.so') {
+              if (!$zip.GetEntry("$root/$file").Length) { throw "Missing $file" }
+            }
+            $stream = $zip.GetEntry("$root/graphicsLib.version").Open()
+            try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ($hash -ne (Get-FileHash graphicsLib.version).Hash) { throw 'ZIP and feed disagree' }
+          } finally { $zip.Dispose() }
+
+          $url = "$api/contents/graphicsLib.version"
+          $current = Invoke-RestMethod "${url}?ref=stable" -Headers $headers
+          $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path graphicsLib.version).Path))
+          if (($current.content -replace '\s', '') -ceq $content) { Write-Host "Already serving $tag"; return }
+          if ((Invoke-RestMethod "$api/releases/latest" -Headers $headers).id -ne $release.id) {
+            throw 'The latest release changed during validation'
+          }
+          $body = @{ branch = 'stable'; message = "Publish TriOS feed for $tag"; content = $content; sha = $current.sha }
+          Invoke-RestMethod $url -Headers $headers -Method Put -ContentType 'application/json' -Body ($body | ConvertTo-Json) | Out-Null
+          Write-Host "Updated stable/graphicsLib.version for $tag"
