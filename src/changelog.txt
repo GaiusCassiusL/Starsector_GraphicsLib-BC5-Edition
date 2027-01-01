@@ -1,4 +1,5 @@
 Version 1.12.4 BC5 Edition (Starsector 0.98.5a-RC8)
+- Add TriOS installation, update checks and changelogs for BC5 Edition releases. The TriOS package supports Windows and Linux x86-64.
 - Keep shared textures alive until their last mapping is replaced. Release the owned BC5 map without deleting the diffuse sprite.
 - Share one PNG across material, normal and surface maps while preserving each mapping's magnitude and preload settings.
 - Respect individual autogeneration tags on hulls and weapons sharing a sprite.
