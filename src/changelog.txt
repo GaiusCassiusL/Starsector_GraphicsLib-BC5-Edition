@@ -1,3 +1,7 @@
+Version 1.12.5 BC5 Edition (Starsector 0.98.5a-RC8)
+- Add a dedicated BC5 Edition icon for TriOS to the Windows, Linux and TriOS packages.
+- The in-game artwork, shaders and cache behavior are unchanged from 1.12.4.
+
 Version 1.12.4 BC5 Edition (Starsector 0.98.5a-RC8)
 - Add TriOS installation, update checks and changelogs for BC5 Edition releases. The TriOS package supports Windows and Linux x86-64.
 - Keep shared textures alive until their last mapping is replaced. Release the owned BC5 map without deleting the diffuse sprite.
