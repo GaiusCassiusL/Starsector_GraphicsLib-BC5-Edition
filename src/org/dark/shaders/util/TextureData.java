@@ -38,7 +38,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -89,7 +88,8 @@ public class TextureData {
     private static final Map<String, TextureEntry> normalSpriteNameToEntry = new HashMap<>(1000);
     private static final Map<String, TextureEntry> surfaceKeyToEntry = new LinkedHashMap<>(1000);
     private static final Map<String, TextureEntry> surfaceSpriteNameToEntry = new HashMap<>(1000);
-    private static final Set<String> mnsSpritePathSet = new HashSet<>(1000);
+    private static final Map<String, TextureEntry> csvTextures = new HashMap<>(1000);
+    private static final Set<String> missingNormalKeys = new HashSet<>();
     private static final Map<String, String> baseHullIdToHullStyle = new HashMap<>(1000);
     private static final Map<String, Integer> weaponIdToAnimFrames = new HashMap<>(1000);
     private static final Set<String> allHullStyles = new LinkedHashSet<>();
@@ -179,7 +179,7 @@ public class TextureData {
         } else if ((map == TextureDataType.NORMAL_MAP) && isLoadNormal()) {
             TextureEntry normalEntry = normalKeyToEntry.get(dataKey);
             if (normalEntry == null) {
-                if ((object != null) && GraphicsLibSettings.autoGenNormals()) {
+                if (object != null && GraphicsLibSettings.autoGenNormals() && !missingNormalKeys.contains(dataKey)) {
                     String spriteName = null;
                     boolean autoGen = true;
                     boolean autoGenOverride = false;
@@ -309,11 +309,10 @@ public class TextureData {
                     }
                     mapSpriteToMNSWithAutoGen(key, spriteName, type, frame, autoGen, autoGenOverride);
                     normalEntry = normalKeyToEntry.get(dataKey);
-                    if (normalEntry == null) {
-                        /* If it's *still* null, give up and add a blank entry so that we don't repeat this expensive
-                         * sprite-finding logic.
-                         */
-                        normalKeyToEntry.put(dataKey, new TextureEntry());
+                    // A miss is not a texture. In particular, never link it to other
+                    // hulls by sprite name, or let a preload-only query block generation.
+                    if (normalEntry == null && spriteName != null && !spriteName.isEmpty()) {
+                        missingNormalKeys.add(dataKey);
                     }
                 }
             } else if (normalEntry.autoGen && (object == null)) {
@@ -358,25 +357,8 @@ public class TextureData {
                 }
             }
 
-            if (entry.storage == TextureStorage.BC5) {
-                if (!loadBC5Entry(entry)) {
-                    return null;
-                }
-            } else {
-                try {
-                    Global.getSettings().forceMipmapsFor(entry.spriteName, true);
-                    Global.getSettings().loadTexture(entry.spriteName);
-                } catch (IOException | RuntimeException e) {
-                    entry.validToLoad = false;
-                    return null;
-                }
-
-                entry.sprite = Global.getSettings().getSprite(entry.spriteName);
-                if ((entry.sprite != null) && (entry.sprite.getHeight() >= 1)) {
-                    entry.refreshSpriteMetadata();
-                    vramUsageBytes += entry.vramSize;
-                    entry.loaded = true;
-                }
+            if (!loadEntry(entry.textureOwner())) {
+                return null;
             }
         }
         if (!unloadedOk && (entry.sprite == null || !entry.loaded)) {
@@ -537,7 +519,7 @@ public class TextureData {
                 final String id = row.optString("id");
                 final String type = row.optString("type");
                 final String map = row.optString("map");
-                final String path = row.optString("path");
+                final String path = row.optString("path").replace('\\', '/');
                 if (!id.isEmpty() && !type.isEmpty() && !map.isEmpty() && !path.isEmpty()) {
                     boolean success = true;
                     boolean forceLoad = isAlwaysPreload(id, type) || preloadCoreWeaponMap(localPath, path);
@@ -581,7 +563,6 @@ public class TextureData {
                         continue;
                     }
 
-                    final SpriteAPI sprite = Global.getSettings().getSprite(path);
                     final String frameStr;
                     if (type.contentEquals("turret") || type.contentEquals("hardpoint")) {
                         frameStr = "" + row.optInt("frame", 0);
@@ -594,151 +575,14 @@ public class TextureData {
                     }
                     final float magnitude = (float) row.optDouble("magnitude", 1.0);
 
-                    boolean spriteExists = false;
-                    boolean spriteWasLoaded = false;
-                    TextureEntry linkedEntry = null;
+                    final String key = id + typeForKey + frameStr;
                     switch (map) {
-                        case "material" -> {
-                            if ((sprite == null) || (sprite.getHeight() < 1)) {
-                                if (isLoadMaterial() && (GraphicsLibSettings.preloadAllMaps() || forceLoad)) {
-                                    try {
-                                        Global.getSettings().forceMipmapsFor(path, true);
-                                        Global.getSettings().loadTexture(path);
-                                    } catch (IOException e) {
-                                        Global.getLogger(TextureData.class).log(Level.ERROR, "Texture loading failed at " + path + "! " + e.getMessage());
-                                        continue;
-                                    }
-                                    final SpriteAPI loadedSprite = Global.getSettings().getSprite(path);
-                                    if (loadedSprite != null) {
-                                        spriteExists = true;
-                                        spriteWasLoaded = true;
-                                        vramUsageBytes += Math.round((double) (16 * (Math.round(loadedSprite.getWidth() / loadedSprite.getTextureWidth())
-                                                * Math.round(loadedSprite.getHeight() / loadedSprite.getTextureHeight()))) / 3.0);
-                                    }
-                                } else {
-                                    spriteExists = false;
-                                    spriteWasLoaded = true; // Set this true, hoping it'll load; might set to false later if it fails
-                                }
-                            } else {
-                                spriteExists = true;
-                            }
-                            if (overwrite || !materialKeyToEntry.containsKey(id + typeForKey + frameStr)) {
-                                releaseReplacedTexture(materialKeyToEntry, materialSpriteNameToEntry,
-                                        id + typeForKey + frameStr, path);
-                                if (mnsSpritePathSet.contains(path)) {
-                                    for (TextureEntry entry : materialKeyToEntry.values()) {
-                                        if ((entry.spriteName != null) && entry.spriteName.contentEquals(path)) {
-                                            linkedEntry = entry;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (linkedEntry == null) {
-                                    materialKeyToEntry.put(id + typeForKey + frameStr,
-                                            new TextureEntry(Global.getSettings().getSprite(path), path, magnitude, false, spriteWasLoaded, spriteExists, forceLoad));
-                                    mnsSpritePathSet.add(path);
-                                } else {
-                                    materialKeyToEntry.put(id + typeForKey + frameStr, linkedEntry);
-                                }
-                            }
-                        }
-                        case "normal" -> {
-                            if ((sprite == null) || (sprite.getHeight() < 1)) {
-                                if (isLoadNormal() && (GraphicsLibSettings.preloadAllMaps() || forceLoad)) {
-                                    try {
-                                        Global.getSettings().forceMipmapsFor(path, true);
-                                        Global.getSettings().loadTexture(path);
-                                    } catch (IOException e) {
-                                        Global.getLogger(TextureData.class).log(Level.ERROR, "Texture loading failed at " + path + "! " + e.getMessage());
-                                        continue;
-                                    }
-                                    final SpriteAPI loadedSprite = Global.getSettings().getSprite(path);
-                                    if (loadedSprite != null) {
-                                        spriteExists = true;
-                                        spriteWasLoaded = true;
-                                        vramUsageBytes += Math.round((double) (16 * (Math.round(loadedSprite.getWidth() / loadedSprite.getTextureWidth())
-                                                * Math.round(loadedSprite.getHeight() / loadedSprite.getTextureHeight()))) / 3.0);
-                                    }
-                                } else {
-                                    spriteExists = false;
-                                    spriteWasLoaded = true; // Set this true, hoping it'll load; might set to false later if it fails
-                                }
-                            } else {
-                                spriteExists = true;
-                            }
-                            if (overwrite || !normalKeyToEntry.containsKey(id + typeForKey + frameStr)) {
-                                releaseReplacedTexture(normalKeyToEntry, normalSpriteNameToEntry,
-                                        id + typeForKey + frameStr, path);
-                                String linkedId = null;
-                                if (mnsSpritePathSet.contains(path)) {
-                                    for (Entry<String, TextureEntry> mapEntry : normalKeyToEntry.entrySet()) {
-                                        final TextureEntry entry = mapEntry.getValue();
-                                        if ((entry.spriteName != null) && entry.spriteName.contentEquals(path)) {
-                                            linkedEntry = entry;
-                                            linkedId = mapEntry.getKey();
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (linkedEntry == null) {
-                                    normalKeyToEntry.put(id + typeForKey + frameStr,
-                                            new TextureEntry(Global.getSettings().getSprite(path), path, magnitude, false, spriteWasLoaded, spriteExists, forceLoad));
-                                    mnsSpritePathSet.add(path);
-                                } else {
-                                    normalKeyToEntry.put(id + typeForKey + frameStr, linkedEntry);
-                                    if (Math.abs(linkedEntry.magnitude - magnitude) > 1E-6) {
-                                        Global.getLogger(TextureData.class).log(Level.WARN,
-                                                "Linking identical normal maps for " + id + typeForKey + frameStr + " and " + linkedId + " but magnitude is different!");
-                                    }
-                                }
-                            }
-                        }
-                        case "surface" -> {
-                            if ((sprite == null) || (sprite.getHeight() < 1)) {
-                                if (isLoadSurface() && (GraphicsLibSettings.preloadAllMaps() || forceLoad)) {
-                                    try {
-                                        Global.getSettings().forceMipmapsFor(path, true);
-                                        Global.getSettings().loadTexture(path);
-                                    } catch (IOException e) {
-                                        Global.getLogger(TextureData.class).log(Level.ERROR, "Texture loading failed at " + path + "! " + e.getMessage());
-                                        continue;
-                                    }
-                                    final SpriteAPI loadedSprite = Global.getSettings().getSprite(path);
-                                    if (loadedSprite != null) {
-                                        spriteExists = true;
-                                        spriteWasLoaded = true;
-                                        vramUsageBytes += Math.round((double) (16 * (Math.round(loadedSprite.getWidth() / loadedSprite.getTextureWidth())
-                                                * Math.round(loadedSprite.getHeight() / loadedSprite.getTextureHeight()))) / 3.0);
-                                    }
-                                } else {
-                                    spriteExists = false;
-                                    spriteWasLoaded = true; // Set this true, hoping it'll load; might set to false later if it fails
-                                }
-                            } else {
-                                spriteExists = true;
-                            }
-                            if (overwrite || !surfaceKeyToEntry.containsKey(id + typeForKey + frameStr)) {
-                                releaseReplacedTexture(surfaceKeyToEntry, surfaceSpriteNameToEntry,
-                                        id + typeForKey + frameStr, path);
-                                if (mnsSpritePathSet.contains(path)) {
-                                    for (TextureEntry entry : surfaceKeyToEntry.values()) {
-                                        if ((entry.spriteName != null) && entry.spriteName.contentEquals(path)) {
-                                            linkedEntry = entry;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (linkedEntry == null) {
-                                    surfaceKeyToEntry.put(id + typeForKey + frameStr,
-                                            new TextureEntry(Global.getSettings().getSprite(path), path, magnitude, false, spriteWasLoaded, spriteExists, forceLoad));
-                                    mnsSpritePathSet.add(path);
-                                } else {
-                                    surfaceKeyToEntry.put(id + typeForKey + frameStr, linkedEntry);
-                                }
-                            }
-                        }
-                        default -> {
-                        }
+                        case "material" -> registerMap(materialKeyToEntry, materialSpriteNameToEntry,
+                                key, path, magnitude, forceLoad, isLoadMaterial(), overwrite);
+                        case "normal" -> registerMap(normalKeyToEntry, normalSpriteNameToEntry,
+                                key, path, magnitude, forceLoad, isLoadNormal(), overwrite);
+                        case "surface" -> registerMap(surfaceKeyToEntry, surfaceSpriteNameToEntry,
+                                key, path, magnitude, forceLoad, isLoadSurface(), overwrite);
                     }
                 }
             }
@@ -747,21 +591,53 @@ public class TextureData {
         }
     }
 
-    private static void releaseReplacedTexture(Map<String, TextureEntry> byKey,
-            Map<String, TextureEntry> bySprite, String key, String replacementPath) {
-        TextureEntry previous = byKey.get(key);
-        if (previous == null || replacementPath.equals(previous.spriteName)) {
+    private static void registerMap(Map<String, TextureEntry> byKey, Map<String, TextureEntry> bySprite,
+            String key, String path, float magnitude, boolean forceLoad, boolean enabled, boolean overwrite) {
+        if (!overwrite && byKey.containsKey(key)) {
             return;
         }
-        // A single map may serve multiple hulls, weapons or animation frames.
-        byKey.remove(key);
-        if (byKey.containsValue(previous)) {
+        // Starsector caches PNGs by path across all three map types. If the game
+        // already loaded one before our first mapping, leave its lifetime to the game.
+        TextureEntry owner = csvTextures.get(path);
+        if (owner == null) {
+            SpriteAPI sprite = Global.getSettings().getSprite(path);
+            boolean external = sprite != null && sprite.getHeight() >= 1;
+            owner = new TextureEntry(sprite, path, magnitude, false, !external, external, forceLoad);
+        }
+        if (enabled && (GraphicsLibSettings.preloadAllMaps() || forceLoad)
+                && !owner.loaded && !loadEntry(owner)) {
+            Global.getLogger(TextureData.class).log(Level.ERROR, "Texture loading failed at " + path);
             return;
         }
-        bySprite.values().removeIf(entry -> entry == previous);
-        if (previous.validToLoad) {
-            unloadEntry(previous);
+        csvTextures.put(path, owner);
+        TextureEntry mapping = owner.forMapping(magnitude, false, forceLoad);
+        TextureEntry previous = byKey.put(key, mapping);
+        if (previous == null || previous == mapping) {
+            return;
         }
+        TextureEntry oldOwner = previous.textureOwner();
+        if (hasMapping(byKey, oldOwner)) {
+            return;
+        }
+        bySprite.values().removeIf(entry -> entry.textureOwner() == oldOwner);
+        for (Map<String, TextureEntry> mappings : List.of(materialKeyToEntry, normalKeyToEntry, surfaceKeyToEntry)) {
+            if (mappings != byKey && hasMapping(mappings, oldOwner)) {
+                return;
+            }
+        }
+        csvTextures.remove(oldOwner.spriteName, oldOwner);
+        if (oldOwner.validToLoad) {
+            unloadEntry(oldOwner);
+        }
+    }
+
+    private static boolean hasMapping(Map<String, TextureEntry> mappings, TextureEntry owner) {
+        for (TextureEntry entry : mappings.values()) {
+            if (entry.textureOwner() == owner) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isAlwaysPreload(String id, String typeStr) {
@@ -1395,96 +1271,38 @@ public class TextureData {
             }
         }
 
+        // Resolve the complete set of owners before deleting anything. A texture
+        // dropped by one map type may still be needed for another one.
+        Set<TextureEntry> kept = new LinkedHashSet<>();
+        if (isLoadMaterial()) {
+            collectKeptTextures(materialKeyToEntry, keptMaterialEntries, kept);
+        }
+        if (isLoadNormal()) {
+            collectKeptTextures(normalKeyToEntry, keptNormalEntries, kept);
+        }
+        if (isLoadSurface()) {
+            collectKeptTextures(surfaceKeyToEntry, keptSurfaceEntries, kept);
+        }
+
         Global.getLogger(TextureData.class).log(Level.INFO, "Unloading...");
-        for (TextureDataType type : TextureDataType.values()) {
-            Set<Entry<String, TextureEntry>> keyToEntry = materialKeyToEntry.entrySet();
-            Set<TextureEntry> keptEntries = null;
-            switch (type) {
-                case MATERIAL_MAP -> {
-                    keyToEntry = materialKeyToEntry.entrySet();
-                    if (isLoadMaterial()) {
-                        keptEntries = keptMaterialEntries;
-                    }
-                }
-                case NORMAL_MAP -> {
-                    keyToEntry = normalKeyToEntry.entrySet();
-                    if (isLoadNormal()) {
-                        keptEntries = keptNormalEntries;
-                    }
-                }
-                case SURFACE_MAP -> {
-                    keyToEntry = surfaceKeyToEntry.entrySet();
-                    if (isLoadSurface()) {
-                        keptEntries = keptSurfaceEntries;
-                    }
-                }
-            }
-            for (Entry<String, TextureEntry> entry : keyToEntry) {
-                final TextureEntry texEntry = entry.getValue();
-                if ((keptEntries != null) && (texEntry != null)) {
-                    if (texEntry.alwaysPreload) {
-                        keptEntries.add(texEntry);
-                    }
-                    if (texEntry.autoGen && !GraphicsLibSettings.autoGenNormals()) {
-                        keptEntries.remove(texEntry);
-                    }
-                }
-                if ((texEntry != null) && (texEntry.spriteName != null) && texEntry.validToLoad && texEntry.loaded) {
-                    if ((keptEntries != null) && keptEntries.contains(texEntry)) {
-                        continue;
-                    }
-                    unloadEntry(texEntry);
+        for (Map<String, TextureEntry> mappings : List.of(materialKeyToEntry, normalKeyToEntry, surfaceKeyToEntry)) {
+            for (TextureEntry mapping : mappings.values()) {
+                TextureEntry owner = mapping.textureOwner();
+                if (owner.loaded && owner.validToLoad && !kept.contains(owner)) {
+                    unloadEntry(owner);
                 }
             }
         }
 
-        int count = 0;
-        if (ShaderLib.enabled && (isLoadMaterial() || isLoadNormal() || isLoadSurface())) {
+        if (ShaderLib.enabled) {
             Global.getLogger(TextureData.class).log(Level.INFO, "Preloading...");
-            for (TextureDataType type : TextureDataType.values()) {
-                if ((type == TextureDataType.MATERIAL_MAP) && !isLoadMaterial()) {
-                    continue;
-                } else if ((type == TextureDataType.NORMAL_MAP) && !isLoadNormal()) {
-                    continue;
-                } else if ((type == TextureDataType.SURFACE_MAP) && !isLoadSurface()) {
+            int count = 0;
+            for (TextureEntry owner : kept) {
+                if (owner.loaded || !owner.validToLoad || !loadEntry(owner)) {
                     continue;
                 }
-                Set<TextureEntry> keptEntries = keptMaterialEntries;
-                switch (type) {
-                    case MATERIAL_MAP ->
-                        keptEntries = keptMaterialEntries;
-                    case NORMAL_MAP ->
-                        keptEntries = keptNormalEntries;
-                    case SURFACE_MAP ->
-                        keptEntries = keptSurfaceEntries;
-                }
-                for (TextureEntry texEntry : keptEntries) {
-                    if (!texEntry.loaded && texEntry.validToLoad && (texEntry.spriteName != null) && !texEntry.spriteName.isEmpty()
-                            && (!texEntry.autoGen || GraphicsLibSettings.autoGenNormals())) {
-                        if (texEntry.storage == TextureStorage.BC5) {
-                            if (!loadBC5Entry(texEntry)) {
-                                continue;
-                            }
-                        } else {
-                            try {
-                                Global.getSettings().forceMipmapsFor(texEntry.spriteName, true);
-                                Global.getSettings().loadTexture(texEntry.spriteName);
-                            } catch (IOException | RuntimeException e) {
-                                texEntry.validToLoad = false;
-                                continue;
-                            }
-                            texEntry.sprite = Global.getSettings().getSprite(texEntry.spriteName);
-                            if ((texEntry.sprite != null) && (texEntry.sprite.getHeight() >= 1)) {
-                                texEntry.refreshSpriteMetadata();
-                                vramUsageBytes += texEntry.vramSize;
-                                texEntry.loaded = true;
-                            }
-                        }
-                        count++;
-                        if ((count % 10) == 0) {
-                            ShaderModPlugin.refresh();
-                        }
-                    }
+                if (++count % 10 == 0) {
+                    ShaderModPlugin.refresh();
                 }
             }
         }
@@ -1492,26 +1310,37 @@ public class TextureData {
         Global.getLogger(TextureData.class).log(Level.INFO, "VRAM after unload/preload: " + vramUsageBytes + " bytes");
     }
 
+    private static void collectKeptTextures(Map<String, TextureEntry> mappings,
+            Set<TextureEntry> requested, Set<TextureEntry> kept) {
+        boolean autoGen = GraphicsLibSettings.autoGenNormals();
+        for (TextureEntry entry : mappings.values()) {
+            if ((entry.alwaysPreload || requested.contains(entry)) && (!entry.autoGen || autoGen)) {
+                kept.add(entry.textureOwner());
+            }
+        }
+    }
+
     public static void resetGeneratedNormalTextures() {
         // The override tag changes rendering policy, not ownership of generated files.
-        Set<TextureEntry> generated = new HashSet<>(normalKeyToEntry.values());
-        generated.addAll(normalSpriteNameToEntry.values());
-        generated.removeIf(entry -> entry == null || entry.generationKey == null);
-        for (TextureEntry entry : generated) {
-            unloadEntry(entry);
-            mnsSpritePathSet.remove(entry.spriteName);
-        }
-        normalKeyToEntry.values().removeIf(generated::contains);
-        normalSpriteNameToEntry.values().removeIf(generated::contains);
+        missingNormalKeys.clear();
+        normalKeyToEntry.values().removeIf(TextureData::removeGeneratedNormal);
+        normalSpriteNameToEntry.values().removeIf(TextureData::removeGeneratedNormal);
         bc5FastCache = false;
         everPerformedAutoGen = false;
     }
 
+    private static boolean removeGeneratedNormal(TextureEntry entry) {
+        if (entry.generationKey == null) {
+            return false;
+        }
+        unloadEntry(entry.textureOwner());
+        return true;
+    }
+
     public static void unloadOwnedTextures() {
-        final Set<TextureEntry> entries = new HashSet<>(normalKeyToEntry.values());
-        for (TextureEntry entry : entries) {
-            if (entry != null && entry.storage == TextureStorage.BC5) {
-                unloadEntry(entry);
+        for (TextureEntry entry : normalKeyToEntry.values()) {
+            if (entry.storage == TextureStorage.BC5) {
+                unloadEntry(entry.textureOwner());
             }
         }
     }
@@ -2033,9 +1862,6 @@ public class TextureData {
                     entry = materialSpriteNameToEntry.get(spriteName);
                     if (entry != null) {
                         materialKeyToEntry.put(getTextureDataKey(key, type, frame), entry);
-                        if ((entry.spriteName != null) && !spriteName.isEmpty()) {
-                            mnsSpritePathSet.add(entry.spriteName);
-                        }
                     }
                 } else {
                     materialSpriteNameToEntry.put(spriteName, entry);
@@ -2061,11 +1887,13 @@ public class TextureData {
                                         autoGenNormalEntry(spriteName, key, type, frame));
                             }
                         }
-                    } else {
+                    } else if (entry.generationKey == null) {
                         normalKeyToEntry.put(getTextureDataKey(key, type, frame), entry);
-                        if ((entry.spriteName != null) && !spriteName.isEmpty()) {
-                            mnsSpritePathSet.add(entry.spriteName);
-                        }
+                    } else if (autoGen) {
+                        // Generated pixels can be shared, but tags belong to the
+                        // individual hull, weapon or frame that requested them.
+                        normalKeyToEntry.put(getTextureDataKey(key, type, frame),
+                                entry.forMapping(1f, !autoGenOverride, alwaysPreloadGenerated(key, type)));
                     }
                 } else {
                     normalSpriteNameToEntry.put(spriteName, entry);
@@ -2077,9 +1905,6 @@ public class TextureData {
                     entry = surfaceSpriteNameToEntry.get(spriteName);
                     if (entry != null) {
                         surfaceKeyToEntry.put(getTextureDataKey(key, type, frame), entry);
-                        if ((entry.spriteName != null) && !spriteName.isEmpty()) {
-                            mnsSpritePathSet.add(entry.spriteName);
-                        }
                     }
                 } else {
                     surfaceSpriteNameToEntry.put(spriteName, entry);
@@ -2088,12 +1913,8 @@ public class TextureData {
         }
     }
 
-    private static void associateGeneratedNormal(String spriteName, String key, ObjectType type,
-            int frame, boolean autoGenOverride, TextureEntry generatedEntry) {
-        if (generatedEntry == null) {
-            return;
-        }
-        final boolean forceLoad = switch (type) {
+    private static boolean alwaysPreloadGenerated(String key, ObjectType type) {
+        return switch (type) {
             case SHIP -> isAlwaysPreload(key, "ship");
             case TURRET -> isAlwaysPreload(key, "turret");
             case TURRET_BARREL -> isAlwaysPreload(key, "turretbarrel");
@@ -2104,8 +1925,15 @@ public class TextureData {
             case MISSILE -> isAlwaysPreload(key, "missile");
             default -> false;
         };
+    }
+
+    private static void associateGeneratedNormal(String spriteName, String key, ObjectType type,
+            int frame, boolean autoGenOverride, TextureEntry generatedEntry) {
+        if (generatedEntry == null) {
+            return;
+        }
         final TextureEntry entry = new TextureEntry(generatedEntry.sprite, generatedEntry.spriteName,
-                1f, !autoGenOverride, true, generatedEntry.loaded, forceLoad,
+                1f, !autoGenOverride, true, generatedEntry.loaded, alwaysPreloadGenerated(key, type),
                 generatedEntry.textureId, generatedEntry.storage,
                 generatedEntry.ownedTexture, generatedEntry.width,
                 generatedEntry.height, generatedEntry.mipCount, generatedEntry.vramSize);
@@ -2118,9 +1946,6 @@ public class TextureData {
             unloadEntry(entry);
         }
         normalKeyToEntry.put(getTextureDataKey(key, type, frame), entry);
-        if (entry.spriteName != null && !spriteName.isEmpty()) {
-            mnsSpritePathSet.add(entry.spriteName);
-        }
         normalSpriteNameToEntry.put(spriteName, entry);
     }
 
@@ -2934,6 +2759,40 @@ public class TextureData {
         return bc5CacheIndex;
     }
 
+    private static boolean loadEntry(TextureEntry owner) {
+        try {
+            if (owner.storage == TextureStorage.BC5) {
+                return loadBC5Entry(owner);
+            }
+            // An unrelated game asset may have loaded a deferred CSV path since registration.
+            SpriteAPI sprite = owner.generationKey == null ? Global.getSettings().getSprite(owner.spriteName) : null;
+            boolean external = sprite != null && sprite.getHeight() >= 1;
+            if (!external) {
+                try {
+                    Global.getSettings().forceMipmapsFor(owner.spriteName, true);
+                    Global.getSettings().loadTexture(owner.spriteName);
+                } catch (IOException | RuntimeException e) {
+                    owner.validToLoad = false;
+                    return false;
+                }
+                sprite = Global.getSettings().getSprite(owner.spriteName);
+            }
+            if (sprite == null || sprite.getHeight() < 1) {
+                return false;
+            }
+            owner.sprite = sprite;
+            owner.validToLoad = !external;
+            owner.refreshSpriteMetadata();
+            if (!external) {
+                vramUsageBytes += owner.vramSize;
+            }
+            owner.loaded = true;
+            return true;
+        } finally {
+            owner.refreshAliases();
+        }
+    }
+
     private static boolean loadBC5Entry(TextureEntry entry) {
         if (entry.sourceName == null) {
             return false;
@@ -2993,10 +2852,6 @@ public class TextureData {
             return false;
         }
         // Keep aliases and any in-progress preload sets pointing at the same object.
-        if (!entry.spriteName.equals(regenerated.spriteName)) {
-            mnsSpritePathSet.remove(entry.spriteName);
-            mnsSpritePathSet.add(regenerated.spriteName);
-        }
         entry.adoptGeneratedTexture(regenerated);
         return true;
     }

@@ -1,5 +1,8 @@
 Version 1.12.4 BC5 Edition (Starsector 0.98.5a-RC8)
 - Keep shared textures alive until their last mapping is replaced. Release the owned BC5 map without deleting the diffuse sprite.
+- Share one PNG across material, normal and surface maps while preserving each mapping's magnitude and preload settings.
+- Respect individual autogeneration tags on hulls and weapons sharing a sprite.
+- Retry missing sprites after a cache reset without propagating failed lookups to other mappings.
 - Retain PNG fallbacks when a cached DDS cannot be regenerated.
 - Refresh generated override maps after cache resets and format changes.
 - Accept legacy settings and align defaults with LunaLib and the Default preset (AUTO cache, 64-bit buffer off).

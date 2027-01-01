@@ -4,6 +4,7 @@ import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.ModManagerAPI;
 import com.fs.starfarer.api.ModSpecAPI;
 import com.fs.starfarer.api.SettingsAPI;
+import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
 import java.awt.image.BufferedImage;
@@ -21,7 +22,9 @@ import java.util.List;
 import java.util.Map;
 import javax.imageio.ImageIO;
 import static org.dark.shaders.util.TextureData.ObjectType.SHIP;
+import static org.dark.shaders.util.TextureData.TextureDataType.MATERIAL_MAP;
 import static org.dark.shaders.util.TextureData.TextureDataType.NORMAL_MAP;
+import static org.dark.shaders.util.TextureData.TextureDataType.SURFACE_MAP;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.lwjgl.opengl.GL11;
@@ -34,7 +37,9 @@ public final class TextureLifecycleTest {
     private final List<ShipHullSpecAPI> ships = new ArrayList<>();
     private final Path root;
     private final SpriteAPI diffuse;
-    private String csvId;
+    private JSONArray csv;
+    private int loads;
+    private int unloads;
     private int sourceReads;
 
     public static void main(String[] args) throws Exception {
@@ -49,6 +54,9 @@ public final class TextureLifecycleTest {
                 test.benchmark(count);
             } else {
                 test.testResetAndOverwrite();
+                test.testSharedMaps();
+                test.testGeneratedPolicies();
+                test.testMissingSource();
                 test.testRecovery();
                 check(GL11.glGetError() == GL11.GL_NO_ERROR, "OpenGL errors");
                 System.out.println("TextureLifecycleTest: PASS");
@@ -97,8 +105,7 @@ public final class TextureLifecycleTest {
             case "getSprite" -> sprites.get(args[0]);
             case "getAllShipHullSpecs" -> ships;
             case "getSpriteKeys", "getActuallyAllWeaponSpecs", "getAllFighterWingSpecs" -> List.of();
-            case "loadCSV" -> new JSONArray().put(new JSONObject().put("id", csvId).put("type", "ship")
-                    .put("map", "normal").put("path", "custom.png"));
+            case "loadCSV" -> csv;
             case "loadJSON" -> "GRAPHICS_OPTIONS.ini".equals(args[0]) ? settings : new JSONObject();
             case "fileExistsInCommon" -> false;
             case "openStream" -> {
@@ -106,11 +113,13 @@ public final class TextureLifecycleTest {
                 yield Files.newInputStream(root.resolve("sprite.png"));
             }
             case "loadTexture" -> {
+                loads++;
                 sprites.put((String) args[0], texture());
                 yield null;
             }
             case "unloadTexture" -> {
                 check(!args[0].toString().endsWith(".dds"), "game loader received a DDS");
+                unloads++;
                 sprites.remove(args[0]);
                 yield null;
             }
@@ -167,14 +176,133 @@ public final class TextureLifecycleTest {
         TextureData.mapSpriteToMNSWithAutoGen("alias", "sprite.png", SHIP, 0, true, true);
         check(shared == entry("alias", false), "sprite sharing");
         sprites.put("custom.png", texture());
-        csvId = "override";
-        TextureData.readTextureDataCSV("test.csv");
+        replace("override", "normal", "custom.png");
         check(GL11.glIsTexture(owned) && entry("alias", false) == shared, "preserve active alias");
-        csvId = "alias";
-        TextureData.readTextureDataCSV("test.csv");
+        replace("alias", "normal", "custom.png");
         check(!GL11.glIsTexture(owned) && GL11.glIsTexture(diffuse.getTextureId()), "release only the BC5 texture");
         TextureData.resetGeneratedNormalTextures();
         check(entry("override", false).spriteName.equals("custom.png"), "keep manual CSV maps");
+    }
+
+    private static JSONObject row(String id, String map, String path) throws Exception {
+        return new JSONObject().put("id", id).put("type", "ship").put("map", map).put("path", path);
+    }
+
+    private void replace(String id, String map, String path) throws Exception {
+        csv = new JSONArray().put(row(id, map, path));
+        TextureData.readTextureDataCSV("test.csv");
+    }
+
+    private void testSharedMaps() throws Exception {
+        set(GraphicsLibSettings.class, "preloadAllMaps", true);
+        int before = loads;
+        csv = new JSONArray().put(row("hull", "normal", "shared.png").put("magnitude", 0.5))
+                .put(row("hull", "material", "shared.png"));
+        TextureData.readTextureDataCSV("test.csv");
+        TextureEntry material = TextureData.getTextureData("hull", MATERIAL_MAP, SHIP, 0);
+        int id = material.textureId;
+        check(loads == before + 1 && entry("hull", false).textureId == id
+                && material.magnitude == 1f && entry("hull", false).magnitude == 0.5f, "one PNG, independent magnitudes");
+        sprites.put("external.png", texture());
+        replace("hull", "normal", "external.png");
+        check(GL11.glIsTexture(id) && material.loaded, "material survives normal replacement");
+        replace("hull", "material", "external.png");
+        check(!GL11.glIsTexture(id) && !material.loaded, "last mapping releases shared PNG");
+        int external = sprites.get("external.png").getTextureId();
+        set(GraphicsLibSettings.class, "preloadAllMaps", false);
+        replace("deferred", "normal", "game.png");
+        sprites.put("game.png", texture());
+        int game = sprites.get("game.png").getTextureId();
+        check(entry("deferred", false).textureId == game, "reuse a game texture loaded after registration");
+        TextureData.unloadAndPreloadTextures(null);
+        check(GL11.glIsTexture(external) && GL11.glIsTexture(game), "leave game-owned textures loaded");
+
+        // These three mappings share the same file in the shipped core CSV.
+        String blank = "graphics/shaders/blank.png";
+        csv = new JSONArray().put(row("attack_swarm", "material", blank))
+                .put(row("attack_swarm", "normal", blank)).put(row("attack_swarm", "surface", blank));
+        TextureData.readTextureDataCSV("data/lights/core_texture_data.csv");
+        before = loads;
+        set(GraphicsLibSettings.class, "preloadAllMaps", true);
+        TextureData.unloadAndPreloadTextures(null);
+        TextureEntry normal = entry("attack_swarm", false);
+        TextureEntry surface = TextureData.getTextureData("attack_swarm", SURFACE_MAP, SHIP, 0);
+        id = normal.textureId;
+        check(loads == before + 1 && surface.textureId == id, "single deferred PNG load");
+        set(GraphicsLibSettings.class, "loadMaterial", false);
+        TextureData.unloadAndPreloadTextures(null);
+        check(GL11.glIsTexture(id) && surface.loaded && normal.loaded, "enabled maps retain shared PNG");
+        int previousUnloads = unloads;
+        set(GraphicsLibSettings.class, "preloadAllMaps", false);
+        TextureData.unloadAndPreloadTextures(null);
+        check(!GL11.glIsTexture(id) && !normal.loaded && !surface.loaded && unloads == previousUnloads + 1,
+                "unload shared PNG once");
+        set(GraphicsLibSettings.class, "loadMaterial", true);
+        material = TextureData.getTextureData("attack_swarm", MATERIAL_MAP, SHIP, 0);
+        check(GL11.glIsTexture(material.textureId) && normal.textureId == material.textureId
+                && surface.textureId == material.textureId, "on-demand reload updates all mappings");
+    }
+
+    private void testGeneratedPolicies() throws Exception {
+        addShip("plain", "a.png", false);
+        addShip("tagged", "a.png", true);
+        addShip("tagged2", "b.png", true);
+        addShip("plain2", "b.png", false);
+        TextureData.resetGeneratedNormalTextures();
+        TextureData.autoGenMissingNormalMaps();
+        TextureData.mapSpriteToMNSWithAutoGen("excluded", "a.png", SHIP, 0, false, false);
+        check(entry("excluded", true) == null, "do not link generated maps when generation is disabled");
+        TextureData.mapSpriteToMNSWithAutoGen("shuttlepod", "a.png", SHIP, 0, true, false);
+        TextureData.unloadAndPreloadTextures(null);
+        check(entry("shuttlepod", true).alwaysPreload && !entry("plain", true).alwaysPreload
+                && entry("plain", true).loaded, "a forced alias keeps the shared texture loaded");
+        replace("shuttlepod", "normal", "custom.png");
+        TextureData.unloadAndPreloadTextures(null);
+        check(!entry("plain", true).loaded, "replacing the forced alias allows normal unloading");
+        for (String suffix : List.of("", "2")) {
+            String plain = "plain" + suffix;
+            String tagged = "tagged" + suffix;
+            check(TextureData.getTextureData(plain, NORMAL_MAP, SHIP, 0) == null, "ordinary map hidden " + plain);
+            TextureEntry override = TextureData.getTextureData(tagged, NORMAL_MAP, SHIP, 0);
+            TextureEntry ordinary = entry(plain, false);
+            check(override != null && !override.autoGen && ordinary.autoGen, "independent override policy " + tagged);
+            check(ordinary.textureId == override.textureId && GL11.glIsTexture(ordinary.textureId)
+                    && (ordinary.ownedTexture != override.ownedTexture), "single BC5 owner " + tagged);
+            TextureData.unloadOwnedTextures();
+            check(!ordinary.loaded && !override.loaded && ordinary.textureId == 0 && override.textureId == 0,
+                    "unload both policies");
+            int id = entry(plain, false).textureId;
+            check(override.textureId == id && GL11.glIsTexture(id), "reload both policies");
+            replace(suffix.isEmpty() ? plain : tagged, "normal", "custom.png");
+            check(GL11.glIsTexture(id), "replacing the original key retains the other policy");
+            replace(suffix.isEmpty() ? tagged : plain, "normal", "custom.png");
+            check(!GL11.glIsTexture(id), "release after both policies are replaced");
+        }
+    }
+
+    private void testMissingSource() throws Exception {
+        addShip("first", "missing.png", false);
+        ShipHullSpecAPI spec = ships.get(ships.size() - 1);
+        addShip("second", "missing.png", false);
+        sprites.remove("missing.png");
+        TextureData.resetGeneratedNormalTextures();
+        TextureData.autoGenMissingNormalMaps();
+        ShipAPI ship = mock(ShipAPI.class, (o, method, args) -> switch (method.getName()) {
+            case "getHullSpec" -> spec;
+            case "hasTag", "isFighter" -> false;
+            default -> null;
+        });
+        check(TextureData.getTextureDataWithAutoGen("first", NORMAL_MAP, SHIP, 0, ship, false) == null,
+                "unavailable source");
+        check(entry("first", true) == null, "misses must never masquerade as unloaded textures");
+        sprites.put("missing.png", diffuse);
+        TextureData.clearGeneratedBC5Cache();
+        TextureEntry first = entry("first", false);
+        check(first != null && first == entry("second", false) && GL11.glIsTexture(first.textureId),
+                "reset retries missing sprites without spreading a blank entry");
+        TextureData.resetGeneratedNormalTextures();
+        check(TextureData.getTextureDataWithAutoGen("first", NORMAL_MAP, SHIP, 0, ship, false) != null,
+                "reset clears failed on-demand lookup history");
     }
 
     private void testRecovery() throws Exception {
@@ -182,6 +310,8 @@ public final class TextureLifecycleTest {
         sprites.put("another.png", diffuse);
         TextureData.mapSpriteToMNSWithAutoGen("late", "another.png", SHIP, 0, true, false);
         TextureData.mapSpriteToMNSWithAutoGen("shared", "another.png", SHIP, 0, true, false);
+        TextureData.mapSpriteToMNSWithAutoGen("taggedLate", "another.png", SHIP, 0, true, true);
+        TextureEntry tagged = entry("taggedLate", true);
         TextureEntry late = entry("late", true);
         check(!late.loaded && late.storage == TextureStorage.BC5, "deferred upload");
         Path dds = root.resolve(late.spriteName);
@@ -194,6 +324,9 @@ public final class TextureLifecycleTest {
         check(entry("shared", false) == late && late.loaded && late.validToLoad && !late.ownedTexture
                 && GL11.glIsTexture(late.textureId) && Files.isRegularFile(root.resolve(late.spriteName)),
                 "fallback visible to aliases");
+        check(!tagged.autoGen && tagged.loaded && tagged.textureId == late.textureId
+                && tagged.storage == TextureStorage.PNG && tagged.spriteName.equals(late.spriteName),
+                "fallback visible across override policies");
     }
 
     private void benchmark(int count) throws Exception {
