@@ -6,11 +6,11 @@
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
-## 1.12.4 installation
+## 1.12.5 installation
 
 [![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fgithub.com%2FGaiusCassiusL%2FStarsector_GraphicsLib-BC5-Edition%2Freleases%2Flatest%2Fdownload%2FgraphicsLib.version%22%2C%22id%22%3A%22shaderLib%22%7D&dep=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FLazyWizard%2Flazylib%2Fmaster%2Fmod%2Flazylib.version%22%2C%22id%22%3A%22lw_lazylib%22%2C%22version%22%3A%223.0.0%22%7D)
 
-**TriOS** users can click the badge once the first BC5 Edition release is published.
+Click the badge to install the latest BC5 Edition with **TriOS**.
 Review the install prompt for GraphicsLib and LazyLib 3.0.0 or newer. The TriOS ZIP
 includes both Windows and Linux x86-64 encoders. GraphicsLib loads the matching library.
 TriOS checks this fork's published releases for updates and changelogs.
