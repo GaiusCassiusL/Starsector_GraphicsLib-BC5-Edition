@@ -1,3 +1,11 @@
+Version 1.12.4 BC5 Edition (Starsector 0.98.5a-RC8)
+- Keep shared textures alive until their last mapping is replaced. Release the owned BC5 map without deleting the diffuse sprite.
+- Retain PNG fallbacks when a cached DDS cannot be regenerated.
+- Refresh generated override maps after cache resets and format changes.
+- Accept legacy settings and align defaults with LunaLib and the Default preset (AUTO cache, 64-bit buffer off).
+- Reuse the resolved cache directory, prune in one pass and skip unchanged index writes.
+- Fix Windows and Linux native builds and share Java release settings between CI jobs.
+
 Version 1.12.3 BC5 Edition (Starsector 0.98.5a-RC8)
 - Track sprite providers to reuse BC5 entries across unrelated mod changes.
 - Preload core weapon and missile shader maps and improve texture fallback handling.

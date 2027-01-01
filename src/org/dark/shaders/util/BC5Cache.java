@@ -669,8 +669,12 @@ public final class BC5Cache {
             if (reservations.containsKey(cacheName)) {
                 return unhex(record.fileSha256);
             }
+            if (maximumBytes == 0L) {
+                seen.add(cacheName);
+                return unhex(record.fileSha256);
+            }
             final long fileBytes = SandboxFileIO.length(cacheFile);
-            if (maximumBytes > 0L && fileBytes > maximumBytes - selectedBytes) {
+            if (fileBytes > maximumBytes - selectedBytes) {
                 invalidate(cacheFile, cacheName);
                 return null;
             }
@@ -768,47 +772,30 @@ public final class BC5Cache {
         }
 
         public void endBatchAndPrune() throws IOException {
-            prune();
-            endBatch();
+            try {
+                prune();
+            } finally {
+                endBatch();
+            }
         }
 
         private void prune() throws IOException {
-            final String directory = SandboxFileIO.parent(file);
-            for (Iterator<Map.Entry<String, Record>> iterator = records.entrySet().iterator();
-                    iterator.hasNext();) {
-                final Map.Entry<String, Record> entry = iterator.next();
-                final String cacheFile = safeCacheFile(directory, entry.getKey());
-                if (cacheFile != null) {
-                    SandboxFileIO.deleteIfExists(cacheFile + ".invalid");
-                }
-                if (cacheFile == null || !seen.contains(entry.getKey())
-                        || !SandboxFileIO.isFile(cacheFile)) {
-                    if (cacheFile != null) {
-                        SandboxFileIO.deleteIfExists(cacheFile);
-                        SandboxFileIO.deleteIfExists(cacheFile + ".part");
-                        SandboxFileIO.deleteIfExists(cacheFile + ".invalid");
-                    }
-                    iterator.remove();
-                    dirty = true;
-                }
-            }
+            // Only act on direct children returned by the filesystem. Index keys
+            // are metadata, never paths to resolve or delete.
+            String directory = SandboxFileIO.parent(file);
+            Set<String> retained = new HashSet<>();
             for (String path : SandboxFileIO.list(directory)) {
                 String name = SandboxFileIO.name(path);
-                if ((name.endsWith(".invalid") || (name.endsWith(".dds") && !records.containsKey(name)))
+                if (name.endsWith(".dds") && seen.contains(name) && records.containsKey(name)) {
+                    retained.add(name);
+                } else if ((name.endsWith(".dds") || name.endsWith(".invalid") || name.endsWith(".part"))
                         && SandboxFileIO.isFile(path)) {
                     SandboxFileIO.deleteIfExists(path);
                 }
             }
-        }
-
-        private static String safeCacheFile(String directory, String name)
-                throws IOException {
-            if (name == null || !name.endsWith(".dds")
-                    || !name.equals(SandboxFileIO.name(name))) {
-                return null;
+            if (records.keySet().retainAll(retained)) {
+                dirty = true;
             }
-            final String cacheFile = SandboxFileIO.child(directory, name);
-            return SandboxFileIO.isWithin(cacheFile, directory) ? cacheFile : null;
         }
 
         public void flush() throws IOException {

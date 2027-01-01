@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 project(graphicslib_bc5 VERSION 1.0.0 LANGUAGES CXX ISPC)
 
 include(CTest)
-find_package(JNI REQUIRED)
+find_package(JNI REQUIRED COMPONENTS JVM)
 find_package(Threads REQUIRED)
 
 set(CMAKE_CXX_EXTENSIONS OFF)

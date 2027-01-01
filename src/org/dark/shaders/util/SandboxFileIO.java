@@ -380,10 +380,11 @@ final class SandboxFileIO {
         }
         try {
             final String[] files = (String[]) LIST_NAMES.invoke(FILE_CONSTRUCTOR.invoke(directory));
-            if (files != null) {
-                for (String name : files) {
-                    result.add(directory + "/" + name);
-                }
+            if (files == null) {
+                throw new IOException("Cannot list directory: " + directory);
+            }
+            for (String name : files) {
+                result.add(directory + "/" + name);
             }
             return result;
         } catch (Throwable e) {

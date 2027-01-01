@@ -6,9 +6,9 @@
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
-## 1.12.3 installation
+## 1.12.4 installation
 
-Extract the Windows package into Starsector's mods directory. Back up the old folder outside mods
+Extract the Windows or Linux x86-64 package into Starsector's mods directory. Back up the old folder outside mods
 and keep only one GraphicsLib installation enabled. Preserve custom settings and the existing
 BC5 cache if desired. This fork does not register with the upstream version checker.
 
@@ -18,7 +18,11 @@ selective validation. When editing sprites in place, bump the mod version or cle
 with Starsector closed. Core weapon and missile shader maps are preloaded even with general
 map preloading disabled.
 
-## Requirements
+The default cache format is `AUTO`. GraphicsLib tries BC5 when supported and falls back to PNG.
+The 64-bit auxiliary buffer is off by default. Existing settings files without the cache options
+load with automatic format selection and no BC5 disk limit.
+
+## Build requirements
 
 - JDK 21
 - Apache Ant 1.10+
@@ -38,7 +42,13 @@ Templars is optional at runtime and is not required to compile GraphicsLib.
    ant clean jar
    ```
 
-The compiled library is written to `dist/Graphics.jar`. For a complete mod package, copy that JAR to `src/jars/Graphics.jar` and use `src/` as the mod root.
+The compiled library is written to `dist/Graphics.jar`. To test a local build, copy it to
+`src/jars/Graphics.jar` and use `src/` as the mod root. For BC5, also place the native
+library in `src/native/windows-x86_64/` or `src/native/linux-x86_64/` for your platform.
+The Java build alone can use PNG caching.
+
+The self-hosted Windows release runner uses the classpaths in `nbproject/ci.properties`.
+Both the Java matrix and packaging pass the selected JDK home explicitly.
 
 Release CI builds the native encoder and then runs `ant clean jar package-release` on the
 configured release runner. This produces `dist/GraphicsLib-<version>-windows.zip` and
@@ -70,7 +80,21 @@ runs the cache/security/persistence tests. `ant phase5-opengl-test
 -Dstarsector.native.dir=<LWJGL-native-directory>` runs the headless RGTC upload
 and rendered-alpha comparison. `ant phase5-native-normal-test
 -Dbc5.native.library=<native-library>` compares native normal generation against
-the Java fallback. Native tests are registered with CTest:
+the Java fallback.
+
+Run the texture lifecycle tests with the native library and the LWJGL native directory
+for your platform. They use a temporary cache, mock game settings and a real OpenGL context.
+
+```text
+ant phase5-texture-test -Dbc5.native.library=<native-library> -Dstarsector.native.dir=<LWJGL-native-directory>
+```
+
+Add `-Dtexture.benchmark.entries=16000` to run the synthetic warm-cache benchmark instead.
+It generates a cold cache of small mock hulls and times three reloads with deferred uploads.
+Each reload must reuse sprites without decoding them or rewriting the unchanged index.
+The results measure cache processing only, excluding actual game startup and combat.
+
+Native tests are registered with CTest:
 
 ```text
 cmake -S native/graphicslib_bc5 -B native-build -DBUILD_TESTING=ON

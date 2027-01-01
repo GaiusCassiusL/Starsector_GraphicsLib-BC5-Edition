@@ -13,7 +13,7 @@ import org.lwjgl.opengl.GL11;
 public class TextureEntry {
 
     public SpriteAPI sprite;
-    public final String spriteName;
+    public String spriteName;
     public String sourceName;
     String generationKey;
     TextureData.ObjectType generationType;
@@ -24,7 +24,7 @@ public class TextureEntry {
     public boolean loaded;
     public final boolean alwaysPreload;
     public int textureId;
-    public final TextureStorage storage;
+    public TextureStorage storage;
     public boolean ownedTexture;
     public int width;
     public int height;
@@ -77,6 +77,23 @@ public class TextureEntry {
 
     public TextureEntry() {
         this(null, null, 0f, false, false, false, false);
+    }
+
+    // A failed DDS rewrite may have produced a PNG instead. Transfer the backing
+    // texture while retaining this mapping's generation key, tags and magnitude.
+    void adoptGeneratedTexture(TextureEntry replacement) {
+        sprite = replacement.sprite;
+        spriteName = replacement.spriteName;
+        storage = replacement.storage;
+        textureId = replacement.textureId;
+        width = replacement.width;
+        height = replacement.height;
+        mipCount = replacement.mipCount;
+        vramSize = replacement.vramSize;
+        loaded = replacement.loaded;
+        validToLoad = replacement.validToLoad;
+        ownedTexture = replacement.ownedTexture;
+        replacement.ownedTexture = false;
     }
 
     public final void refreshSpriteMetadata() {
