@@ -644,11 +644,10 @@ public final class BC5Cache {
             }
         }
 
-        public CachedEntry cachedEntry(String cacheFile, String sourcePath,
+        private Record matchingRecord(String cacheFile, String sourcePath,
                 byte[] generationFingerprint, int mipPolicy) throws IOException {
             requireFingerprint(generationFingerprint);
-            final String cacheName = SandboxFileIO.name(cacheFile);
-            final Record record = records.get(cacheName);
+            final Record record = records.get(SandboxFileIO.name(cacheFile));
             if (record == null || !SandboxFileIO.isFile(cacheFile)
                     || record.schema != SCHEMA_VERSION || record.abi != BC5Encoder.ABI_VERSION
                     || record.generationVersion != NORMAL_GENERATION_VERSION
@@ -656,12 +655,52 @@ public final class BC5Cache {
                     || !hex(generationFingerprint).equals(record.generationFingerprint)) {
                 return null;
             }
+            return record;
+        }
+
+        public CachedEntry cachedEntry(String cacheFile, String sourcePath,
+                byte[] generationFingerprint, int mipPolicy) throws IOException {
+            final Record record = matchingRecord(cacheFile, sourcePath, generationFingerprint, mipPolicy);
+            if (record == null) {
+                return null;
+            }
+            final String cacheName = SandboxFileIO.name(cacheFile);
             final int mips = mipPolicy == BC5Encoder.MIP_FULL_CHAIN
                     ? 32 - Integer.numberOfLeadingZeros(Math.max(record.width, record.height)) : 1;
             validateLayout(record.width, record.height, mips);
             final byte[] fingerprint = admitExisting(cacheFile, cacheName, record);
             return fingerprint == null ? null
                     : new CachedEntry(record.width, record.height, mips, fingerprint);
+        }
+
+        boolean hasSizeLimit() {
+            return maximumBytes > 0;
+        }
+
+        // Overflow PNGs have their own index keys. They live next to the BC5 directory
+        // and consume no DDS budget. The caller has already checked sprite providers.
+        boolean reuseOverflow(String pngFile, String sourcePath, byte[] generation) throws IOException {
+            if (!hasSizeLimit()) {
+                return false;
+            }
+            final Record record = matchingRecord(pngFile, sourcePath, generation, BC5Encoder.MIP_FULL_CHAIN);
+            if (record == null) {
+                return false;
+            }
+            final int mips = 32 - Integer.numberOfLeadingZeros(Math.max(record.width, record.height));
+            final long ddsBytes = HEADER_SIZE + validateLayout(record.width, record.height, mips);
+            if (ddsBytes <= maximumBytes - selectedBytes
+                    || !MessageDigest.isEqual(unhex(record.fileSha256), digest(SandboxFileIO.readAllBytes(pngFile)))) {
+                return false;
+            }
+            seen.add(SandboxFileIO.name(pngFile));
+            return true;
+        }
+
+        void putOverflow(String pngFile, Source source, byte[] generation, int width, int height)
+                throws IOException {
+            put(pngFile, source, source.sha256(), generation, digest(SandboxFileIO.readAllBytes(pngFile)),
+                    width, height, BC5Encoder.MIP_FULL_CHAIN);
         }
 
         private byte[] admitExisting(String cacheFile, String cacheName, Record record)
@@ -792,6 +831,14 @@ public final class BC5Cache {
                 } else if ((name.endsWith(".dds") || name.endsWith(".invalid") || name.endsWith(".part"))
                         && SandboxFileIO.isFile(path)) {
                     SandboxFileIO.deleteIfExists(path);
+                }
+            }
+            // Only retain validated PNG metadata. Never delete files from the parent PNG cache.
+            if (hasSizeLimit()) {
+                for (String name : seen) {
+                    if (name.endsWith(".png")) {
+                        retained.add(name);
+                    }
                 }
             }
             if (records.keySet().retainAll(retained)) {

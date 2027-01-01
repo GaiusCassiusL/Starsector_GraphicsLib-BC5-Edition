@@ -10,7 +10,7 @@
 <project name="Graphics" default="default" basedir=".">
     <description>Builds, tests, and runs the project Graphics.</description>
     <import file="nbproject/build-impl.xml"/>
-    <property name="graphicslib.version" value="1.12.6"/>
+    <property name="graphicslib.version" value="1.12.7"/>
     <property name="release.output.dir" location="dist"/>
     <property name="release.stage.dir" location="build/release"/>
     <property name="release.jar" location="dist/Graphics.jar"/>

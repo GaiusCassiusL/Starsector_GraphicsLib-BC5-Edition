@@ -8,6 +8,8 @@ on:
       - "src/org/dark/shaders/util/*.java"
       - "src/mod_info.json"
       - "src/graphicsLib.version"
+      - "graphicsLib.version"
+      - ".github/workflows/publish-trios.yml"
       - "src/data/config/version/version_files.csv"
       - "tools/Test-TriOS.ps1"
       - "README.md"
@@ -129,7 +131,7 @@ jobs:
   java-compatibility:
     needs: build
     name: Java ${{ matrix.java }}
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: vars.GRAPHICSLIB_SELF_HOSTED == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: [self-hosted, Windows, X64, graphicslib-release]
     strategy:
       fail-fast: false
@@ -169,7 +171,7 @@ jobs:
           "-Dstarsector.native.dir=C:\Apps\Starsector\starsector-core\native\windows"
 
   compatibility:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: vars.GRAPHICSLIB_SELF_HOSTED == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: [self-hosted, Windows, X64, graphicslib-release]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -186,7 +188,7 @@ jobs:
           retention-days: 14
 
   package:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: vars.GRAPHICSLIB_SELF_HOSTED == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
     needs: [build, java-compatibility, trios]
     runs-on: [self-hosted, Windows, X64, graphicslib-release]
     steps:

@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -45,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.apache.log4j.Level;
 import org.dark.shaders.ShaderModPlugin;
 import org.json.JSONArray;
@@ -67,6 +69,7 @@ public class TextureData {
     public static final String NO_AUTOGEN_TAG = "graphicslib_no_autogen";
     public static final String ALWAYS_PRELOAD_TAG = "graphicslib_preload";
 
+    private static final Pattern SIMPLE_CACHE_KEY = Pattern.compile("[a-z0-9._-]{1,120}");
     private static final String CACHE_HASH_FILE = "shaderlib_cache_hash";
     private static final String CACHE_DIR = "cache";
     private static final String BC5_CACHE_DIR = CACHE_DIR + "/bc5";
@@ -453,7 +456,7 @@ public class TextureData {
             if (key.equals(keyForHull)) {
                 return Global.getSettings().getSpriteName(cat, key);
             }
-            if (key.startsWith(weaponId) && !noSharing.contains(key)) {
+            if (key.startsWith(weaponId + ":") && key.endsWith(":" + type.name()) && !noSharing.contains(key)) {
                 final String[] skin = {cat, key};
                 matching.add(skin);
             }
@@ -571,6 +574,7 @@ public class TextureData {
                         if (row.optInt("frame", 0) > 0) {
                             Global.getLogger(TextureData.class).log(Level.WARN, "Defined animation frames for incompatible object type "
                                     + type + " for " + id + "! (discarded)");
+                            continue;
                         }
                     }
                     final float magnitude = (float) row.optDouble("magnitude", 1.0);
@@ -897,6 +901,7 @@ public class TextureData {
                     }
                 }
                 providers = null;
+                bc5SourceCache.clear();
                 effectiveAlphaCacheActive = false;
                 effectiveAlphaCache.clear();
                 effectiveAlphaCacheBytes = 0L;
@@ -1112,125 +1117,23 @@ public class TextureData {
                         }
 
                         final String weaponId = weaponSpec.getWeaponId();
-                        String hardpointId = getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.HARDPOINT);
-                        if (hardpointId == null) {
-                            hardpointId = weaponId;
-                        }
-                        String hardpointBarrelId = getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.HARDPOINT_BARRELS);
-                        if (hardpointBarrelId == null) {
-                            hardpointBarrelId = weaponId;
-                        }
-                        String turretId = getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.TURRET);
-                        if (turretId == null) {
-                            turretId = weaponId;
-                        }
-                        String turretBarrelId = getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.TURRET_BARRELS);
-                        if (turretBarrelId == null) {
-                            turretBarrelId = weaponId;
-                        }
-                        String underId = getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.UNDER);
-                        if (underId == null) {
-                            underId = weaponId;
+                        final boolean hardpoint = slot.isHardpoint();
+                        final String bodyId = getWeaponSkinKey(hullSpec, weaponId,
+                                hardpoint ? WeaponSkinType.HARDPOINT : WeaponSkinType.TURRET);
+                        final int frames = Math.max(1, weaponIdToAnimFrames.getOrDefault(weaponId, 1));
+                        for (int frame = 0; frame < frames; frame++) {
+                            keepWeaponLayer(keptEntries, type, weaponId, bodyId,
+                                    hardpoint ? ObjectType.HARDPOINT : ObjectType.TURRET, frame, autoGen);
                         }
 
-                        Integer numFrames = weaponIdToAnimFrames.get(weaponId);
-                        if (numFrames == null) {
-                            numFrames = 0;
-                        }
-                        for (int frame = 0; frame <= numFrames; frame++) {
-                            TextureEntry weaponTexEntry;
-                            if (slot.isHardpoint()) {
-                                weaponTexEntry = TextureData.getTextureDataWithAutoGen(hardpointId, type, ObjectType.HARDPOINT, frame, null, true);
-                            } else {
-                                weaponTexEntry = TextureData.getTextureDataWithAutoGen(turretId, type, ObjectType.TURRET, frame, null, true);
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT, frame, null, true);
-                                } else {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET, frame, null, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(hardpointId, type, ObjectType.HARDPOINT, frame, autoGen, true);
-                                } else {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(turretId, type, ObjectType.TURRET, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT, frame, autoGen, true);
-                                } else {
-                                    weaponTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponTexEntry != null) {
-                                keptEntries.add(weaponTexEntry);
-                            }
-
-                            TextureEntry weaponBarrelTexEntry;
-                            if (slot.isHardpoint()) {
-                                weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(hardpointBarrelId, type, ObjectType.HARDPOINT_BARREL, frame, null, true);
-                            } else {
-                                weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(turretBarrelId, type, ObjectType.TURRET_BARREL, frame, null, true);
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT_BARREL, frame, null, true);
-                                } else {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET_BARREL, frame, null, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(hardpointBarrelId, type, ObjectType.HARDPOINT_BARREL, frame, autoGen, true);
-                                } else {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(turretBarrelId, type, ObjectType.TURRET_BARREL, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT_BARREL, frame, autoGen, true);
-                                } else {
-                                    weaponBarrelTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET_BARREL, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponBarrelTexEntry != null) {
-                                keptEntries.add(weaponBarrelTexEntry);
-                            }
-
-                            TextureEntry weaponUnderTexEntry;
-                            if (slot.isHardpoint()) {
-                                weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(underId, type, ObjectType.HARDPOINT_UNDER, frame, null, true);
-                            } else {
-                                weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(underId, type, ObjectType.TURRET_UNDER, frame, null, true);
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT_UNDER, frame, null, true);
-                                } else {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET_UNDER, frame, null, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(underId, type, ObjectType.HARDPOINT_UNDER, frame, autoGen, true);
-                                } else {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(underId, type, ObjectType.TURRET_UNDER, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponTexEntry == null) {
-                                if (slot.isHardpoint()) {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.HARDPOINT_UNDER, frame, autoGen, true);
-                                } else {
-                                    weaponUnderTexEntry = TextureData.getTextureDataWithAutoGen(weaponId, type, ObjectType.TURRET_UNDER, frame, autoGen, true);
-                                }
-                            }
-                            if (weaponUnderTexEntry != null) {
-                                keptEntries.add(weaponUnderTexEntry);
-                            }
-                        }
+                        // Barrel and underlay have independent skins and are rendered at frame zero.
+                        final String barrelId = getWeaponSkinKey(hullSpec, weaponId,
+                                hardpoint ? WeaponSkinType.HARDPOINT_BARRELS : WeaponSkinType.TURRET_BARRELS);
+                        keepWeaponLayer(keptEntries, type, weaponId, barrelId,
+                                hardpoint ? ObjectType.HARDPOINT_BARREL : ObjectType.TURRET_BARREL, 0, autoGen);
+                        keepWeaponLayer(keptEntries, type, weaponId,
+                                getWeaponSkinKey(hullSpec, weaponId, WeaponSkinType.UNDER),
+                                hardpoint ? ObjectType.HARDPOINT_UNDER : ObjectType.TURRET_UNDER, 0, autoGen);
 
                         if (weaponSpec.getProjectileSpec() instanceof MissileSpecAPI missileSpec) {
                             if (!missileSpec.getTypeString().contentEquals("MOTE") && !missileSpec.getTypeString().startsWith("FLARE")) {
@@ -1308,6 +1211,24 @@ public class TextureData {
         }
 
         Global.getLogger(TextureData.class).log(Level.INFO, "VRAM after unload/preload: " + vramUsageBytes + " bytes");
+    }
+
+    private static void keepWeaponLayer(Set<TextureEntry> kept, TextureDataType map, String weaponId,
+            String skinId, ObjectType layer, int frame, Object autoGen) {
+        // Prefer hand-authored maps, considering the skin before the base weapon for each policy.
+        TextureEntry entry = getTextureDataWithAutoGen(skinId, map, layer, frame, null, true);
+        if (entry == null) {
+            entry = getTextureDataWithAutoGen(weaponId, map, layer, frame, null, true);
+        }
+        if (entry == null && map == TextureDataType.NORMAL_MAP) {
+            entry = getTextureDataWithAutoGen(skinId, map, layer, frame, autoGen, true);
+            if (entry == null) {
+                entry = getTextureDataWithAutoGen(weaponId, map, layer, frame, autoGen, true);
+            }
+        }
+        if (entry != null) {
+            kept.add(entry);
+        }
     }
 
     private static void collectKeptTextures(Map<String, TextureEntry> mappings,
@@ -1435,7 +1356,7 @@ public class TextureData {
             if (key.equals(keyForHull)) {
                 return key;
             }
-            if (key.startsWith(weaponId) && !noSharing.contains(key)) {
+            if (key.startsWith(weaponId + ":") && key.endsWith(":" + type.name()) && !noSharing.contains(key)) {
                 final String[] skin = {cat, key};
                 matching.add(skin);
             }
@@ -1968,7 +1889,23 @@ public class TextureData {
             final BC5Cache.CachedEntry cached = bc5CacheIndex.cachedEntry(file,
                     spritePath.replace('\\', '/'), BC5GenerationFingerprint.VALUE,
                     BC5Encoder.MIP_FULL_CHAIN);
-            return cached == null ? null : cachedBC5Entry(spritePath, path, file, cached);
+            if (cached != null) {
+                return cachedBC5Entry(spritePath, path, file, cached);
+            }
+            if (bc5CacheIndex.hasSizeLimit()) {
+                final String png = filePathForCache(key, type, frame, NormalCacheFormat.PNG);
+                final String mod = Global.getSettings().getModManager().getModSpec("shaderLib").getPath();
+                if (bc5CacheIndex.reuseOverflow(SandboxFileIO.child(mod, png),
+                        spritePath.replace('\\', '/'), BC5GenerationFingerprint.VALUE)) {
+                    TextureEntry entry = new TextureEntry(null, png, 1f, true, true, false, false);
+                    entry.sourceName = spritePath;
+                    entry.generationKey = key;
+                    if (!GraphicsLibSettings.preloadAllMaps() || loadEntry(entry)) {
+                        return entry;
+                    }
+                }
+            }
+            return null;
         } catch (IOException | RuntimeException e) {
             Global.getLogger(TextureData.class).log(Level.WARN,
                     "Fast BC5 cache lookup failed for \"" + spritePath
@@ -2123,8 +2060,11 @@ public class TextureData {
         } else {
             frameStr = "";
         }
-        return key.replaceAll("[\\\\/:*?\"<>|]", "__") + "___"
-                + type.name() + frameStr + "_normal";
+        // Preserve simple legacy filenames. Reserve "~" for a case-sensitive fingerprint
+        // so distinct skin IDs, punctuation and case variants cannot share a file on Windows.
+        final String stem = SIMPLE_CACHE_KEY.matcher(key).matches()
+                ? key : "~" + HexFormat.of().formatHex(BC5Cache.fingerprint(key));
+        return stem + "___" + type.name() + frameStr + "_normal";
     }
 
     static final class PreparedNormal {
@@ -2199,17 +2139,20 @@ public class TextureData {
                 return false;
             }
             try {
+                final SpriteAPI sprite = Global.getSettings().getSprite(spritePath);
+                if (sprite == null || sprite.getHeight() < 1) {
+                    return false;
+                }
+                final BC5Cache.Source source = generationSource(spritePath);
+                if (source == null) {
+                    return true; // Unreadable input was handled. Do not retry it as an encoder failure.
+                }
                 final String graphicsLibPath = Global.getSettings().getModManager()
                         .getModSpec("shaderLib").getPath();
                 final String file = SandboxFileIO.child(graphicsLibPath,
                         filePathForCache(key, type, frame, NormalCacheFormat.BC5));
-                final BC5Cache.Source source = resolveSource(spritePath);
                 if (index.validFileFingerprint(file, source, BC5GenerationFingerprint.VALUE,
                         BC5Encoder.MIP_FULL_CHAIN) != null) {
-                    return false;
-                }
-                final SpriteAPI sprite = Global.getSettings().getSprite(spritePath);
-                if (sprite == null || sprite.getHeight() < 1) {
                     return false;
                 }
                 BufferedImage image = source.peekResolvedImage();
@@ -2367,16 +2310,25 @@ public class TextureData {
         BC5Cache.Source source = null;
         BC5Cache.Index bc5Index = null;
 
+        final SpriteAPI sprite = Global.getSettings().getSprite(spritePath);
+        if ((sprite == null) || (sprite.getHeight() < 1)) {
+            Global.getLogger(TextureData.class).log(Level.ERROR, "Cannot find sprite for " + key + " (" + type.name() + frameStr + "): " + spritePath);
+            return null;
+        }
+
         SpriteAPI normalSprite;
         if (prepared != null) {
             bc5File = miss.file;
             source = miss.source;
             bc5Index = miss.index;
         } else if (format == NormalCacheFormat.BC5) {
+            source = generationSource(spritePath);
+            if (source == null) {
+                return null;
+            }
             try {
                 final String bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
                 bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
-                source = resolveSource(spritePath);
                 bc5Index = getBC5Index(bc5Directory);
                 final byte[] fileFingerprint = bc5Index.validFileFingerprint(bc5File,
                         source, BC5GenerationFingerprint.VALUE, BC5Encoder.MIP_FULL_CHAIN);
@@ -2404,8 +2356,7 @@ public class TextureData {
                 Global.getLogger(TextureData.class).log(Level.WARN,
                         "Invalid BC5 cache entry \"" + filePath + "\"; regenerating: "
                         + e.getMessage());
-                if (source == null || bc5Index == null) {
-                    BC5Capabilities.disableForSession(e.getMessage());
+                if (bc5Index == null) {
                     format = NormalCacheFormat.PNG;
                     filePath = filePathForCache(key, type, frame, format);
                     prepared = null;
@@ -2432,12 +2383,6 @@ public class TextureData {
                 }
                 return new TextureEntry(normalSprite, filePath, 1f, true, true, true, false);
             }
-        }
-
-        final SpriteAPI sprite = Global.getSettings().getSprite(spritePath);
-        if ((sprite == null) || (sprite.getHeight() < 1)) {
-            Global.getLogger(TextureData.class).log(Level.ERROR, "Cannot find sprite for " + key + " (" + type.name() + frameStr + "): " + spritePath);
-            return null;
         }
 
         BufferedImage sourceImage = prepared != null ? prepared.image
@@ -2483,6 +2428,7 @@ public class TextureData {
                     sourceArgbData, trueWidth, trueHeight, trueSize);
         }
 
+        boolean overflow = false;
         if (format == NormalCacheFormat.BC5) {
             boolean reserved = false;
             try {
@@ -2536,7 +2482,7 @@ public class TextureData {
                         + filePath + "\"");
                 return entry;
             } catch (BC5CacheLimitException e) {
-                // Continue through the existing PNG generation path.
+                overflow = true;
             } catch (BC5Encoder.EncodingException | IOException | RuntimeException e) {
                 if (reserved && bc5Index != null) {
                     try {
@@ -2574,10 +2520,22 @@ public class TextureData {
             }
 
             final Object normalFile = filePathConstructor.invoke(graphicsLibPath, filePath);
-            imageioWrite.invoke((RenderedImage) normalImage, "png", normalFile);
+            if (!(boolean) imageioWrite.invoke((RenderedImage) normalImage, "png", normalFile)) {
+                throw new IOException("No PNG writer is available");
+            }
         } catch (Throwable e) {
             Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to write file when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
+        }
+
+        if (overflow) {
+            try {
+                bc5Index.putOverflow(SandboxFileIO.child(graphicsLibPath, filePath), source,
+                        BC5GenerationFingerprint.VALUE, trueWidth, trueHeight);
+            } catch (IOException | RuntimeException e) {
+                Global.getLogger(TextureData.class).log(Level.WARN,
+                        "Could not index fallback PNG " + filePath + ": " + e.getMessage());
+            }
         }
 
         normalSprite = Global.getSettings().getSprite(filePath);
@@ -2642,16 +2600,16 @@ public class TextureData {
         return GraphicsLibSettings.loadSurface();
     }
 
-    private static String getAnimNameForFrame(String frame0, int frame) {
-        String animNameForFrame = frame0;
-        for (int i = frame0.length() - 1; i >= 0; i--) {
-            if (frame0.charAt(i) == '.') {
-                String frameNumStr = "" + ((frame >= 10) ? frame : ("0" + frame));
-                animNameForFrame = frame0.substring(0, i - 2) + frameNumStr + frame0.substring(i, frame0.length());
-            }
+    static String getAnimNameForFrame(String frame0, int frame) {
+        final int dot = frame0.lastIndexOf('.');
+        final int start = Math.max(frame0.lastIndexOf('/'), frame0.lastIndexOf('\\')) + 1;
+        if (frame <= 0 || dot <= start || !Character.isDigit(frame0.charAt(dot - 1))) {
+            return frame0;
         }
-
-        return animNameForFrame;
+        // Replace only the frame suffix of the final filename, never a directory or extension.
+        final boolean padded = dot - start >= 2 && Character.isDigit(frame0.charAt(dot - 2));
+        return frame0.substring(0, dot - (padded ? 2 : 1))
+                + (padded && frame < 10 ? "0" : "") + frame + frame0.substring(dot);
     }
 
     private static String getTextureDataKey(String key, ObjectType type, int frame) {
@@ -2704,6 +2662,16 @@ public class TextureData {
                 BC5Encoder.MIP_FULL_CHAIN);
     }
 
+    private static BC5Cache.Source generationSource(String spritePath) {
+        try {
+            return resolveSource(spritePath);
+        } catch (IOException | RuntimeException e) {
+            Global.getLogger(TextureData.class).log(Level.WARN,
+                    "Skipping normal map for unreadable sprite " + spritePath + ": " + e.getMessage());
+            return null;
+        }
+    }
+
     private static BC5Cache.Source resolveSource(String spritePath) throws IOException {
         final String normalizedPath = spritePath.replace('\\', '/');
         final BC5Cache.Source cached = bc5SourceCache.get(normalizedPath);
@@ -2713,7 +2681,10 @@ public class TextureData {
         final BufferedImage image = readSourceImage(normalizedPath);
         final BC5Cache.Source source = BC5Cache.Source.fromResolvedImage(
                 normalizedPath, image);
-        bc5SourceCache.put(normalizedPath, source);
+        // Only parallel submission can hand the decoded image to an immediate sequential retry.
+        if (parallelNormalBatch != null) {
+            bc5SourceCache.put(normalizedPath, source);
+        }
         return source;
     }
 

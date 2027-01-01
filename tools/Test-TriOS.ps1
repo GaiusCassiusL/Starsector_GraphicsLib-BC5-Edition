@@ -24,12 +24,20 @@ Assert-TriOSValue ($registration -join "|") 'version file|graphicsLib.version' $
 Assert-TriOSValue ($build.SelectSingleNode("/project/property[@name='graphicslib.version']").value) $version 'Ant version'
 $numbers = $feed.modVersion
 Assert-TriOSValue "$($numbers.major).$($numbers.minor).$($numbers.patch)" $version 'Version Checker version'
-Assert-TriOSValue $feed.masterVersionFile "https://raw.githubusercontent.com/$repo/stable/graphicsLib.version" 'Update feed'
+Assert-TriOSValue $feed.masterVersionFile "https://raw.githubusercontent.com/$repo/main/graphicsLib.version" 'Update feed'
 Assert-TriOSValue $feed.directDownloadURL "https://github.com/$repo/releases/download/v$version/$archive" 'Download URL'
 Assert-TriOSValue $feed.changelogURL "https://raw.githubusercontent.com/$repo/v$version/src/changelog.txt" 'Changelog URL'
 if ($ReleaseTag) {
     Assert-TriOSValue $ReleaseTag "v$version" 'Release tag'
 }
+
+# The published feed can trail the build until the release ZIP is public.
+$public = Get-Content -LiteralPath "$root/graphicsLib.version" -Raw | ConvertFrom-Json
+$published = "$($public.modVersion.major).$($public.modVersion.minor).$($public.modVersion.patch)"
+Assert-TriOSValue $public.masterVersionFile $feed.masterVersionFile 'Published feed location'
+Assert-TriOSValue $public.directDownloadURL "https://github.com/$repo/releases/download/v$published/GraphicsLib-$published.zip" 'Published download'
+Assert-TriOSValue $public.changelogURL "https://raw.githubusercontent.com/$repo/v$published/src/changelog.txt" 'Published changelog'
+if ([version]$published -gt [version]$version) { throw 'Published version is newer than the build' }
 
 $readme = Get-Content -LiteralPath "$root/README.md" -Raw
 $link = [regex]::Match($readme, 'https://trilink\.wispborne\.com/open\.html\?[^)\s]+').Value
