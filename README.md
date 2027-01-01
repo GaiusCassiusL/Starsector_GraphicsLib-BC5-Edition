@@ -7,11 +7,11 @@ Source code and assets for GraphicsLib, a graphics and shader library for Starse
 
 ## 1.12.6 installation
 
-[![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fgithub.com%2FGaiusCassiusL%2FStarsector_GraphicsLib-BC5-Edition%2Freleases%2Flatest%2Fdownload%2FgraphicsLib.version%22%2C%22id%22%3A%22shaderLib%22%7D&dep=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FLazyWizard%2Flazylib%2Fmaster%2Fmod%2Flazylib.version%22%2C%22id%22%3A%22lw_lazylib%22%2C%22version%22%3A%223.0.0%22%7D)
+[![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FGaiusCassiusL%2FStarsector_GraphicsLib-BC5-Edition%2Fstable%2FgraphicsLib.version%22%2C%22id%22%3A%22shaderLib%22%7D&dep=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FLazyWizard%2Flazylib%2Fmaster%2Fmod%2Flazylib.version%22%2C%22id%22%3A%22lw_lazylib%22%2C%22version%22%3A%223.0.0%22%7D)
 
 Click the badge to install the latest BC5 Edition with **TriOS**.
-Review the install prompt for GraphicsLib and LazyLib 3.0.0 or newer. The TriOS ZIP
-includes both Windows and Linux x86-64 encoders. GraphicsLib loads the matching library.
+Review the install prompt for GraphicsLib and LazyLib 3.0.0 or newer. TriOS and manual
+installs use the same ZIP. GraphicsLib loads the matching Windows or Linux x86-64 encoder.
 TriOS checks this fork's published releases for updates and changelogs.
 
 **Switching from another GraphicsLib build?** Both editions use the `shaderLib` ID.
@@ -19,7 +19,7 @@ Back up the previous folder outside `mods` before installing, especially if TriO
 already lists GraphicsLib. Keep only one copy enabled. You can preserve custom
 settings and the existing BC5 cache.
 
-**Manual installation** uses the Windows or Linux x86-64 ZIP from
+**Manual installation** uses `GraphicsLib-1.12.6.zip` from
 [GitHub Releases](https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases).
 Extract the mod folder into Starsector's `mods` directory. GitHub's source archives
 omit the compiled JAR and native libraries.
@@ -62,30 +62,26 @@ The Java build alone can use PNG caching.
 The self-hosted Windows release runner uses the classpaths in `nbproject/ci.properties`.
 Both the Java matrix and packaging pass the selected JDK home explicitly.
 
-Release CI builds the native encoders and runs `ant clean jar package-release` on the
-configured release runner. Packaging checks both native libraries, their SHA-256
-manifest entries, the third-party license and the identical common files.
-The Windows and Linux ZIPs each contain their own encoder. Windows releases statically link
-the Microsoft C/C++ runtime, so users do not need the Visual C++ Redistributable.
-The manifest is a release-build integrity check only; runtime loading permits
-locally rebuilt or relocated native libraries.
+Run `ant clean jar package-release` with both native encoders and their checksums
+in `src/native/`. The universal ZIP contains one copy of the mod, both native libraries,
+their SHA-256 manifest and the third-party license. The Windows library statically links
+the Microsoft C/C++ runtime. The manifest verifies release builds and allows users to
+replace the native libraries locally.
 
 ### Publishing TriOS updates
 
 1. Keep the version in `src/mod_info.json`, `src/graphicsLib.version` and `build.xml`
    in sync. Update the versioned download and changelog URLs in `src/graphicsLib.version`.
-2. Tag the release `v<version>` and download the complete-mods workflow artifact.
-   To check a local build, run `pwsh -File tools/Test-TriOS.ps1 -DistDirectory dist`.
-3. Attach all four files from the artifact to the same GitHub Release before publishing
-   it as the latest stable release. Keep the filenames unchanged.
-   - `graphicsLib.version`
-   - `GraphicsLib-<version>-trios.zip`
-   - `GraphicsLib-<version>-windows.zip`
-   - `GraphicsLib-<version>-linux.zip`
+2. Build the universal package locally or use the complete-mods workflow artifact.
+   Verify the files with `pwsh -File tools/Test-TriOS.ps1 -DistDirectory dist`.
+3. Attach `GraphicsLib-<version>.zip` and `graphicsLib.version` to the draft GitHub
+   release. Publish it as the latest stable release with the tag `v<version>`.
 
-The [update feed](https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases/latest/download/graphicsLib.version)
-tracks the latest stable release. The feed pins its ZIP and changelog to that release's tag,
-so a development commit cannot announce an unpublished update.
+TriOS checks the [stable version file](https://raw.githubusercontent.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/stable/graphicsLib.version).
+The **Publish TriOS feed** workflow verifies the latest release and updates only
+`graphicsLib.version` on the `stable` branch. You can rerun it manually after repairing
+a release. Commits to `main` and prereleases leave the feed unchanged. Keep the small
+version file attached to each release so installations from 1.12.4 and 1.12.5 can update.
 
 ## BC5 compatibility boundary
 

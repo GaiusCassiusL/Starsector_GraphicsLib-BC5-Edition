@@ -229,7 +229,7 @@ jobs:
           "-Dplatforms.JDK_17.home=$env:JAVA_HOME"
           "-Dgraphicslib.version=${{ env.GRAPHICSLIB_VERSION }}"
 
-      - name: Verify the release feed and all three mod archives
+      - name: Verify the release feed and the universal mod archive
         shell: pwsh
         run: ./tools/Test-TriOS.ps1 -DistDirectory dist
 
@@ -237,9 +237,7 @@ jobs:
         with:
           name: graphicslib-${{ env.GRAPHICSLIB_VERSION }}-complete-mods
           path: |
-            dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-windows.zip
-            dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-linux.zip
-            dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-trios.zip
+            dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}.zip
             dist/graphicsLib.version
           if-no-files-found: error
           retention-days: 14

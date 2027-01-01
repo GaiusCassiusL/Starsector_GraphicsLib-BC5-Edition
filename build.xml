@@ -19,8 +19,7 @@
     <property name="native.license.file" location="native/third_party/ispc_texcomp/LICENSE.txt"/>
     <property name="windows.native.file" location="${native.root}/windows-x86_64/graphicslib_bc5.dll"/>
     <property name="linux.native.file" location="${native.root}/linux-x86_64/libgraphicslib_bc5.so"/>
-    <property name="windows.stage.dir" location="${release.stage.dir}/windows/GraphicsLib-BC5-Edition"/>
-    <property name="linux.stage.dir" location="${release.stage.dir}/linux/GraphicsLib-BC5-Edition"/>
+    <property name="mod.stage.dir" location="${release.stage.dir}/GraphicsLib-BC5-Edition"/>
     <property name="release.timestamp" value="1789401600000"/>
     <property name="starsector.native.dir" value="."/>
 
@@ -153,11 +152,10 @@
               message="Linux BC5 binary is absent from the SHA-256 manifest or its checksum does not match."/>
     </target>
 
-    <target name="-stage-release-common" depends="-verify-release-inputs">
+    <target name="-stage-release" depends="-verify-release-inputs">
         <delete dir="${release.stage.dir}"/>
-        <mkdir dir="${windows.stage.dir}"/>
-        <mkdir dir="${linux.stage.dir}"/>
-        <copy todir="${windows.stage.dir}">
+        <mkdir dir="${mod.stage.dir}"/>
+        <copy todir="${mod.stage.dir}">
             <fileset dir="src">
                 <exclude name="native/**"/>
                 <exclude name="cache/**"/>
@@ -166,101 +164,29 @@
                 <exclude name="jars/Graphics.jar"/>
             </fileset>
         </copy>
-        <copy todir="${linux.stage.dir}">
-            <fileset dir="src">
-                <exclude name="native/**"/>
-                <exclude name="cache/**"/>
-                <exclude name="javadoc/**"/>
-                <exclude name="org/**/*.java"/>
-                <exclude name="jars/Graphics.jar"/>
-            </fileset>
-        </copy>
-        <copy file="README.md" todir="${windows.stage.dir}"/>
-        <copy file="README.md" todir="${linux.stage.dir}"/>
-        <copy file="${release.jar}" tofile="${windows.stage.dir}/jars/Graphics.jar"/>
-        <copy file="${release.jar}" tofile="${linux.stage.dir}/jars/Graphics.jar"/>
-    </target>
-
-    <target name="-stage-platform-natives" depends="-stage-release-common">
+        <copy file="README.md" todir="${mod.stage.dir}"/>
+        <copy file="${release.jar}" tofile="${mod.stage.dir}/jars/Graphics.jar"/>
         <copy file="${windows.native.file}"
-              tofile="${windows.stage.dir}/native/windows-x86_64/graphicslib_bc5.dll"/>
+              tofile="${mod.stage.dir}/native/windows-x86_64/graphicslib_bc5.dll"/>
         <copy file="${linux.native.file}"
-              tofile="${linux.stage.dir}/native/linux-x86_64/libgraphicslib_bc5.so"/>
+              tofile="${mod.stage.dir}/native/linux-x86_64/libgraphicslib_bc5.so"/>
         <copy file="${native.license.file}"
-              tofile="${windows.stage.dir}/native/LICENSE.ispc_texcomp.txt"/>
-        <copy file="${native.license.file}"
-              tofile="${linux.stage.dir}/native/LICENSE.ispc_texcomp.txt"/>
-        <echo file="${windows.stage.dir}/native/checksums.sha256"
-              encoding="US-ASCII">${windows.native.sha256}  native/windows-x86_64/graphicslib_bc5.dll${line.separator}</echo>
-        <echo file="${linux.stage.dir}/native/checksums.sha256"
-              encoding="US-ASCII">${linux.native.sha256}  native/linux-x86_64/libgraphicslib_bc5.so${line.separator}</echo>
+              tofile="${mod.stage.dir}/native/LICENSE.ispc_texcomp.txt"/>
+        <echo file="${mod.stage.dir}/native/checksums.sha256"
+              encoding="US-ASCII">${windows.native.sha256}  native/windows-x86_64/graphicslib_bc5.dll${line.separator}${linux.native.sha256}  native/linux-x86_64/libgraphicslib_bc5.so${line.separator}</echo>
         <touch millis="${release.timestamp}">
-            <fileset dir="${release.stage.dir}"/>
+            <fileset dir="${mod.stage.dir}"/>
         </touch>
     </target>
 
-    <target name="-assert-release-identity" depends="-stage-platform-natives">
-        <checksum algorithm="SHA-256" totalproperty="windows.non-native.sha256"
-                  todir="${release.stage.dir}/checksums/windows">
-            <fileset dir="${windows.stage.dir}">
-                <exclude name="native/**"/>
-                <exclude name="cache/**"/>
-                <exclude name="javadoc/**"/>
-                <exclude name="org/**/*.java"/>
-            </fileset>
-        </checksum>
-        <checksum algorithm="SHA-256" totalproperty="linux.non-native.sha256"
-                  todir="${release.stage.dir}/checksums/linux">
-            <fileset dir="${linux.stage.dir}">
-                <exclude name="native/**"/>
-                <exclude name="cache/**"/>
-                <exclude name="javadoc/**"/>
-                <exclude name="org/**/*.java"/>
-            </fileset>
-        </checksum>
-        <condition property="release.non-native.identical">
-            <equals arg1="${windows.non-native.sha256}" arg2="${linux.non-native.sha256}"/>
-        </condition>
-        <fail unless="release.non-native.identical"
-              message="Windows and Linux release packages contain different non-native content."/>
-    </target>
-
-    <target name="package-windows" depends="-assert-release-identity">
+    <target name="package-release" depends="-stage-release"
+            description="Build the universal Windows and Linux mod and its TriOS version file.">
         <mkdir dir="${release.output.dir}"/>
-        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-windows.zip"/>
-        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-windows.zip"
-             basedir="${release.stage.dir}/windows" filesonly="true"/>
+        <copy file="${mod.stage.dir}/graphicsLib.version" todir="${release.output.dir}" overwrite="true"/>
+        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}.zip"/>
+        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}.zip"
+             basedir="${release.stage.dir}" filesonly="true" duplicate="fail"/>
     </target>
-
-    <target name="package-linux" depends="-assert-release-identity">
-        <mkdir dir="${release.output.dir}"/>
-        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-linux.zip"/>
-        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-linux.zip"
-             basedir="${release.stage.dir}/linux" filesonly="true"/>
-    </target>
-
-    <!-- Version Checker provides one download URL. Reuse the identical common
-         files and ship both verified encoders for TriOS to install on either OS. -->
-    <target name="package-trios" depends="-assert-release-identity">
-        <mkdir dir="${release.output.dir}"/>
-        <copy file="${windows.stage.dir}/graphicsLib.version" todir="${release.output.dir}" overwrite="true"/>
-        <concat destfile="${release.stage.dir}/checksums.sha256" binary="true">
-            <filelist dir="${windows.stage.dir}/native" files="checksums.sha256"/>
-            <filelist dir="${linux.stage.dir}/native" files="checksums.sha256"/>
-        </concat>
-        <touch file="${release.stage.dir}/checksums.sha256" millis="${release.timestamp}"/>
-        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-trios.zip"/>
-        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-trios.zip"
-             filesonly="true" duplicate="fail">
-            <fileset dir="${release.stage.dir}/windows" excludes="*/native/checksums.sha256"/>
-            <fileset dir="${release.stage.dir}/linux" includes="*/native/linux-x86_64/**"/>
-            <zipfileset file="${release.stage.dir}/checksums.sha256"
-                        fullpath="GraphicsLib-BC5-Edition/native/checksums.sha256"/>
-        </zip>
-    </target>
-
-    <target name="package-release" depends="package-windows,package-linux,package-trios"
-            description="Build both platform archives, the TriOS archive and the release version file."/>
     <!--
 
     There exist several targets which are by default empty and which can be 

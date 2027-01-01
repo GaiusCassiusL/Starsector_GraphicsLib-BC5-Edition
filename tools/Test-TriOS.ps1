@@ -12,7 +12,7 @@ $feed = Get-Content -LiteralPath "$root/src/graphicsLib.version" -Raw | ConvertF
 $build = [xml](Get-Content -LiteralPath "$root/build.xml" -Raw)
 $csv = 'data/config/version/version_files.csv'
 $registration = Get-Content -LiteralPath "$root/src/$csv"
-$archive = "GraphicsLib-$version-trios.zip"
+$archive = "GraphicsLib-$version.zip"
 
 function Assert-TriOSValue($Actual, $Expected, $Field) {
     if ($Actual -cne $Expected) {
@@ -24,7 +24,7 @@ Assert-TriOSValue ($registration -join "|") 'version file|graphicsLib.version' $
 Assert-TriOSValue ($build.SelectSingleNode("/project/property[@name='graphicslib.version']").value) $version 'Ant version'
 $numbers = $feed.modVersion
 Assert-TriOSValue "$($numbers.major).$($numbers.minor).$($numbers.patch)" $version 'Version Checker version'
-Assert-TriOSValue $feed.masterVersionFile "https://github.com/$repo/releases/latest/download/graphicsLib.version" 'Update feed'
+Assert-TriOSValue $feed.masterVersionFile "https://raw.githubusercontent.com/$repo/stable/graphicsLib.version" 'Update feed'
 Assert-TriOSValue $feed.directDownloadURL "https://github.com/$repo/releases/download/v$version/$archive" 'Download URL'
 Assert-TriOSValue $feed.changelogURL "https://raw.githubusercontent.com/$repo/v$version/src/changelog.txt" 'Changelog URL'
 if ($ReleaseTag) {
@@ -58,29 +58,23 @@ Assert-TriOSValue (Get-FileHash -LiteralPath "$DistDirectory/graphicsLib.version
 $common = @('graphicsLib.version', $csv, 'mod_info.json', 'changelog.txt')
 $windows = 'native/windows-x86_64/graphicslib_bc5.dll'
 $linux = 'native/linux-x86_64/libgraphicslib_bc5.so'
-foreach ($platform in 'windows', 'linux', 'trios') {
-    $file = Join-Path $DistDirectory "GraphicsLib-$version-$platform.zip"
-    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $file).Path)
-    try {
-        foreach ($name in $common) {
-            Assert-TriOSValue (Get-ArchiveEntryHash $zip $name) (Get-FileHash -LiteralPath "$root/src/$name").Hash "$platform $name"
-        }
-        Assert-TriOSValue (Get-ArchiveEntryHash $zip 'jars/Graphics.jar') (Get-FileHash -LiteralPath "$DistDirectory/Graphics.jar").Hash "$platform JAR"
-        $libraries = switch ($platform) {
-            'windows' { $windows }
-            'linux' { $linux }
-            'trios' { $windows; $linux }
-        }
-        $reader = [IO.StreamReader]::new($zip.GetEntry('GraphicsLib-BC5-Edition/native/checksums.sha256').Open())
-        try { $manifest = $reader.ReadToEnd().Trim() -split '\r?\n' }
-        finally { $reader.Dispose() }
-        Assert-TriOSValue $manifest.Count (@($libraries).Count) "$platform checksum count"
-        foreach ($lib in $libraries) {
-            $hash = (Get-ArchiveEntryHash $zip $lib).ToLowerInvariant()
-            if ($manifest -cnotcontains "$hash  $lib") { throw "$platform checksum mismatch for $lib" }
-        }
-        Write-Output "Verified $file"
-    } finally {
-        $zip.Dispose()
+$file = Join-Path $DistDirectory $archive
+$zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $file).Path)
+try {
+    foreach ($name in $common) {
+        Assert-TriOSValue (Get-ArchiveEntryHash $zip $name) (Get-FileHash -LiteralPath "$root/src/$name").Hash $name
     }
+    Assert-TriOSValue (Get-ArchiveEntryHash $zip 'jars/Graphics.jar') (Get-FileHash -LiteralPath "$DistDirectory/Graphics.jar").Hash 'Graphics.jar'
+    Assert-TriOSValue (Get-ArchiveEntryHash $zip 'native/LICENSE.ispc_texcomp.txt') (Get-FileHash -LiteralPath "$root/native/third_party/ispc_texcomp/LICENSE.txt").Hash 'Native license'
+    $reader = [IO.StreamReader]::new($zip.GetEntry('GraphicsLib-BC5-Edition/native/checksums.sha256').Open())
+    try { $manifest = $reader.ReadToEnd().Trim() -split '\r?\n' }
+    finally { $reader.Dispose() }
+    Assert-TriOSValue $manifest.Count 2 'Universal checksum count'
+    foreach ($lib in $windows, $linux) {
+        $hash = (Get-ArchiveEntryHash $zip $lib).ToLowerInvariant()
+        if ($manifest -cnotcontains "$hash  $lib") { throw "Checksum mismatch for $lib" }
+    }
+    Write-Output "Verified $file with both native encoders"
+} finally {
+    $zip.Dispose()
 }
