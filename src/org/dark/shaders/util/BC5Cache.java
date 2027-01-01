@@ -686,8 +686,9 @@ public final class BC5Cache {
 
         private void invalidate(String cacheFile, String cacheName) throws IOException {
             release(cacheFile);
-            final String directory = SandboxFileIO.parent(file);
-            if (SandboxFileIO.isWithin(cacheFile, directory)) {
+            // Most first-run misses have no file. Resolve containment only for actual deletions.
+            if (SandboxFileIO.exists(cacheFile)
+                    && SandboxFileIO.isWithin(cacheFile, SandboxFileIO.parent(file))) {
                 SandboxFileIO.deleteIfExists(cacheFile);
             }
             if (records.remove(cacheName) != null) {

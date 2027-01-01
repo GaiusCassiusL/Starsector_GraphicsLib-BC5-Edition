@@ -1,3 +1,8 @@
+Version 1.12.6 BC5 Edition (Starsector 0.98.5a-RC8)
+- Speed up BC5 cache creation by reusing cache lookups and decoding source images in memory.
+- Existing BC5 caches remain compatible.
+- Credit DarkRevenant and Gaius Cassius in the mod metadata.
+
 Version 1.12.5 BC5 Edition (Starsector 0.98.5a-RC8)
 - Add a dedicated BC5 Edition icon for TriOS to the Windows, Linux and TriOS packages.
 - The in-game artwork, shaders and cache behavior are unchanged from 1.12.4.
