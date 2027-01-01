@@ -9,14 +9,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: stable-trios-feed
+  group: main-trios-feed
 
 jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     steps:
-      - name: Verify the latest public ZIP and update the stable branch
+      - name: Verify the latest public ZIP and update the feed on main
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,7 +42,7 @@ jobs:
           $feed = Get-Content graphicsLib.version -Raw | ConvertFrom-Json
           $v = $feed.modVersion
           if ("$($v.major).$($v.minor).$($v.patch)" -cne $version -or
-              $feed.masterVersionFile -cne "$raw/stable/graphicsLib.version" -or
+              $feed.masterVersionFile -cne "$raw/main/graphicsLib.version" -or
               $feed.directDownloadURL -cne "$download/$zipName" -or
               $feed.changelogURL -cne "$raw/$tag/src/changelog.txt") { throw "Invalid feed for $tag" }
 
@@ -58,12 +58,15 @@ jobs:
           } finally { $zip.Dispose() }
 
           $url = "$api/contents/graphicsLib.version"
-          $current = Invoke-RestMethod "${url}?ref=stable" -Headers $headers
+          $response = Invoke-WebRequest "${url}?ref=main" -Headers $headers -SkipHttpErrorCheck
+          if ($response.StatusCode -notin 200, 404) { throw "Cannot read the main feed ($($response.StatusCode))" }
+          $current = if ($response.StatusCode -eq 200) { $response.Content | ConvertFrom-Json }
           $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path graphicsLib.version).Path))
           if (($current.content -replace '\s', '') -ceq $content) { Write-Host "Already serving $tag"; return }
           if ((Invoke-RestMethod "$api/releases/latest" -Headers $headers).id -ne $release.id) {
             throw 'The latest release changed during validation'
           }
-          $body = @{ branch = 'stable'; message = "Publish TriOS feed for $tag"; content = $content; sha = $current.sha }
+          $body = @{ branch = 'main'; message = "Publish TriOS feed for $tag"; content = $content }
+          if ($current) { $body.sha = $current.sha }
           Invoke-RestMethod $url -Headers $headers -Method Put -ContentType 'application/json' -Body ($body | ConvertTo-Json) | Out-Null
-          Write-Host "Updated stable/graphicsLib.version for $tag"
+          Write-Host "Updated main/graphicsLib.version for $tag"

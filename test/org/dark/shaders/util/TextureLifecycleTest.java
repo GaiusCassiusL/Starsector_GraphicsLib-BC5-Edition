@@ -6,8 +6,13 @@ import com.fs.starfarer.api.ModSpecAPI;
 import com.fs.starfarer.api.SettingsAPI;
 import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
+import com.fs.starfarer.api.combat.ShipVariantAPI;
+import com.fs.starfarer.api.fleet.FleetMemberAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
+import com.fs.starfarer.api.loading.WeaponSlotAPI;
+import com.fs.starfarer.api.loading.WeaponSpecAPI;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -22,7 +27,9 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import javax.imageio.ImageIO;
+import org.dark.shaders.util.TextureData.ObjectType;
 import static org.dark.shaders.util.TextureData.ObjectType.SHIP;
 import static org.dark.shaders.util.TextureData.TextureDataType.MATERIAL_MAP;
 import static org.dark.shaders.util.TextureData.TextureDataType.NORMAL_MAP;
@@ -60,6 +67,11 @@ public final class TextureLifecycleTest {
                 test.testGeneratedPolicies();
                 test.testMissingSource();
                 test.testRecovery();
+                test.testInvalidSourcesAndCacheNames();
+                test.testAnimationFrames();
+                test.testWeaponPreload(false);
+                test.testWeaponPreload(true);
+                test.testOverflowCache();
                 check(GL11.glGetError() == GL11.GL_NO_ERROR, "OpenGL errors");
                 System.out.println("TextureLifecycleTest: PASS");
             }
@@ -112,6 +124,9 @@ public final class TextureLifecycleTest {
             case "fileExistsInCommon" -> false;
             case "openStream" -> {
                 sourceReads++;
+                if ("unreadable.png".equals(args[0])) {
+                    yield new ByteArrayInputStream(new byte[]{1, 2, 3, 4});
+                }
                 yield Files.newInputStream(root.resolve("sprite.png"));
             }
             case "loadTexture" -> {
@@ -349,6 +364,122 @@ public final class TextureLifecycleTest {
         check(!tagged.autoGen && tagged.loaded && tagged.textureId == late.textureId
                 && tagged.storage == TextureStorage.PNG && tagged.spriteName.equals(late.spriteName),
                 "fallback visible across override policies");
+    }
+
+    private void restartPass() throws Exception {
+        TextureData.resetGeneratedNormalTextures();
+        set(TextureData.class, "bc5CacheIndex", null);
+        TextureData.autoGenMissingNormalMaps();
+    }
+
+    private void testInvalidSourcesAndCacheNames() throws Exception {
+        ships.clear();
+        addShip("test:hull", "first-good.png", false);
+        addShip("bad", "unreadable.png", false);
+        addShip("absent", "absent.png", false);
+        sprites.remove("absent.png");
+        addShip("test__hull", "second-good.png", false);
+        addShip("Test__Hull", "third-good.png", false);
+
+        for (int budget : List.of(0, 1)) {
+            set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", budget);
+            int before = sourceReads;
+            TextureData.clearGeneratedBC5Cache();
+            check(BC5Capabilities.isAvailable() && entry("bad", true) == null && entry("absent", true) == null,
+                    "missing and unreadable sprites do not disable BC5");
+            check(sourceReads == before + 4, "skip unavailable sprite before decoding, read bad input only once");
+            TreeSet<String> files = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (String id : List.of("test:hull", "test__hull", "Test__Hull")) {
+                TextureEntry entry = entry(id, false);
+                check(entry.storage == TextureStorage.BC5 && files.add(entry.spriteName)
+                        && Files.isRegularFile(root.resolve(entry.spriteName)), "distinct cache file for " + id);
+            }
+            check(sourceReads == before + 4, "distinct maps stay cached on deferred upload");
+            restartPass();
+            check(sourceReads == before + 5, "retry only the unreadable image on the next pass");
+        }
+        set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", 0);
+    }
+
+    private void testAnimationFrames() throws Exception {
+        for (String base : List.of("graphics/weapons/", "a.b/", "graphics/v1.2/", "graphics/fx.2/barrel.v2.")) {
+            check(TextureData.getAnimNameForFrame(base + "gun00.png", 1).equals(base + "gun01.png"),
+                    "frame suffix after dotted path");
+            check(TextureData.getAnimNameForFrame(base + "gun00.png", 12).equals(base + "gun12.png"),
+                    "two digit animation frame");
+            check(TextureData.getAnimNameForFrame(base + "gun.png", 1).equals(base + "gun.png"),
+                    "leave unnumbered sprites alone");
+        }
+        csv = new JSONArray()
+                .put(row("barrel", "normal", "frame0.png").put("type", "turretbarrel").put("frame", 0))
+                .put(row("barrel", "normal", "frame1.png").put("type", "turretbarrel").put("frame", 1))
+                .put(row("body", "normal", "frame1.png").put("type", "turret").put("frame", 1));
+        TextureData.readTextureDataCSV("frames.csv");
+        check(TextureData.getTextureDataWithAutoGen("barrel", NORMAL_MAP, ObjectType.TURRET_BARREL,
+                0, null, true).spriteName.equals("frame0.png"), "unsupported frames cannot replace frame zero");
+        check(TextureData.getTextureDataWithAutoGen("body", NORMAL_MAP, ObjectType.TURRET,
+                1, null, true).spriteName.equals("frame1.png"), "supported turret frame");
+    }
+
+    private void testWeaponPreload(boolean hardpoint) {
+        String id = hardpoint ? "testhp" : "testturret";
+        WeaponSlotAPI slot = mock(WeaponSlotAPI.class, (o, method, args) ->
+                "isHardpoint".equals(method.getName()) ? hardpoint : null);
+        WeaponSpecAPI spec = mock(WeaponSpecAPI.class, (o, method, args) ->
+                "getWeaponId".equals(method.getName()) ? id : null);
+        ShipHullSpecAPI hull = mock(ShipHullSpecAPI.class, (o, method, args) -> switch (method.getName()) {
+            case "getHullId", "getBaseHullId" -> "carrier";
+            case "getAllWeaponSlotsCopy" -> List.of();
+            default -> null;
+        });
+        ShipVariantAPI variant = mock(ShipVariantAPI.class, (o, method, args) -> switch (method.getName()) {
+            case "getFittedWeaponSlots" -> List.of("gun");
+            case "getSlot" -> slot;
+            case "getWeaponSpec" -> spec;
+            default -> null;
+        });
+        FleetMemberAPI member = mock(FleetMemberAPI.class, (o, method, args) -> switch (method.getName()) {
+            case "getHullSpec" -> hull;
+            case "getVariant" -> variant;
+            default -> null;
+        });
+        List<ObjectType> layers = hardpoint
+                ? List.of(ObjectType.HARDPOINT, ObjectType.HARDPOINT_BARREL, ObjectType.HARDPOINT_UNDER)
+                : List.of(ObjectType.TURRET, ObjectType.TURRET_BARREL, ObjectType.TURRET_UNDER);
+        for (ObjectType layer : layers) {
+            String path = layer.name() + "-test.png";
+            sprites.put(path, diffuse);
+            TextureData.mapSpriteToMNSWithAutoGen(id, path, layer, 0, true, false);
+        }
+        TextureData.unloadAndPreloadTextures(List.of(member));
+        for (ObjectType layer : layers) {
+            TextureEntry entry = TextureData.getTextureDataWithAutoGen(id, NORMAL_MAP, layer, 0, new Object(), true);
+            check(entry != null && entry.autoGen && entry.loaded, "preloaded generated layer " + layer);
+        }
+    }
+
+    private void testOverflowCache() throws Exception {
+        ships.clear();
+        addShip("cap", "large-ship.png", false);
+        ImageIO.write(new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_ARGB),
+                "png", root.resolve("sprite.png").toFile());
+        set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", 1);
+        TextureData.clearGeneratedBC5Cache();
+        check(entry("cap", true).storage == TextureStorage.PNG, "overflow goes to PNG");
+        Path file = root.resolve(entry("cap", true).spriteName);
+        FileTime timestamp = FileTime.fromMillis(1234567890000L);
+        Files.setLastModifiedTime(file, timestamp);
+        int before = sourceReads;
+        restartPass();
+        check(sourceReads == before && Files.getLastModifiedTime(file).equals(timestamp),
+                "unchanged overflow PNG reused without source decode or rewrite");
+        check(entry("cap", false).storage == TextureStorage.PNG, "deferred PNG loads on demand");
+        Files.writeString(file, "broken");
+        restartPass();
+        check(sourceReads == before + 1 && ImageIO.read(file.toFile()) != null, "corrupt overflow PNG repaired");
+        set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", 2);
+        restartPass();
+        check(entry("cap", false).storage == TextureStorage.BC5, "larger budget admits a former fallback");
     }
 
     private void benchmark(int count) throws Exception {

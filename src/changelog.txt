@@ -1,3 +1,10 @@
+Version 1.12.7 BC5 Edition (Starsector 0.98.5a-RC8)
+- TriOS now checks graphicsLib.version on main. Install this update manually or via the README badge if upgrading from 1.12.6.
+- Keep BC5 enabled for valid sprites when one source is missing or unreadable. Release decoded images after use.
+- Separate generated cache files for ambiguous IDs and reuse verified PNGs when the BC5 cache reaches its size limit.
+- Handle animation paths containing periods, skip unsupported CSV frames and preload weapon barrels and underlays independently.
+- Keep the universal Windows and Linux ZIP. Some maps with renamed cache files will regenerate once.
+
 Version 1.12.6 BC5 Edition (Starsector 0.98.5a-RC8)
 - Speed up BC5 cache creation by reusing cache lookups and decoding source images in memory.
 - Existing BC5 caches remain compatible.
