@@ -1,7 +1,7 @@
 {
     "modName": "GraphicsLib BC5 Edition",
-    "modVersion": {"major": 1, "minor": 12, "patch": 5},
+    "modVersion": {"major": 1, "minor": 12, "patch": 6},
     "masterVersionFile": "https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases/latest/download/graphicsLib.version",
-    "directDownloadURL": "https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases/download/v1.12.5/GraphicsLib-1.12.5-trios.zip",
-    "changelogURL": "https://raw.githubusercontent.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/v1.12.5/src/changelog.txt"
+    "directDownloadURL": "https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases/download/v1.12.6/GraphicsLib-1.12.6-trios.zip",
+    "changelogURL": "https://raw.githubusercontent.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/v1.12.6/src/changelog.txt"
 }

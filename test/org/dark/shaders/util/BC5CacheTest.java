@@ -255,6 +255,18 @@ public final class BC5CacheTest {
                         "same-c".getBytes(StandardCharsets.UTF_8)));
         final BC5Cache.Index index = new BC5Cache.Index(cache.toString());
         index.beginBatch();
+        final Path unindexed = cache.resolve("unindexed.dds");
+        check(index.validFileFingerprint(unindexed.toString(), sourceA, settings,
+                BC5Encoder.MIP_FULL_CHAIN) == null, "first-run cache miss");
+        writeEntry(unindexed, (byte) 6);
+        check(index.validFileFingerprint(unindexed.toString(), sourceA, settings,
+                BC5Encoder.MIP_FULL_CHAIN) == null && !Files.exists(unindexed),
+                "an unindexed DDS inside the cache is removed");
+        final Path outside = root.resolve("outside.dds");
+        writeEntry(outside, (byte) 7);
+        check(index.validFileFingerprint(outside.toString(), sourceA, settings,
+                BC5Encoder.MIP_FULL_CHAIN) == null && Files.isRegularFile(outside),
+                "a miss never deletes a file outside the cache");
         index.put(entryA.toString(), sourceA, sourceA.sha256(), settings, fileA, 4, 4,
                 BC5Encoder.MIP_FULL_CHAIN);
         index.put(entryB.toString(), sourceB, sourceB.sha256(), settings, fileB, 4, 4,

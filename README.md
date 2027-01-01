@@ -1,12 +1,11 @@
 # GraphicsLib-BC5-Edition
 
-> **Fork notice:** This is an unofficial fork of GraphicsLib, originally created by
-> **DarkRevenant**. The original mod and its authorship are credited to DarkRevenant;
-> this fork adds the BC5 normal-map cache changes documented below.
+> **DarkRevenant** created the original GraphicsLib. **Gaius Cassius** maintains
+> this unofficial BC5 Edition and its normal-map cache.
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
-## 1.12.5 installation
+## 1.12.6 installation
 
 [![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fgithub.com%2FGaiusCassiusL%2FStarsector_GraphicsLib-BC5-Edition%2Freleases%2Flatest%2Fdownload%2FgraphicsLib.version%22%2C%22id%22%3A%22shaderLib%22%7D&dep=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FLazyWizard%2Flazylib%2Fmaster%2Fmod%2Flazylib.version%22%2C%22id%22%3A%22lw_lazylib%22%2C%22version%22%3A%223.0.0%22%7D)
 
@@ -117,7 +116,8 @@ for your platform. They use a temporary cache, mock game settings and a real Ope
 ant phase5-texture-test -Dbc5.native.library=<native-library> -Dstarsector.native.dir=<LWJGL-native-directory>
 ```
 
-Add `-Dtexture.benchmark.entries=16000` to run the synthetic warm-cache benchmark instead.
+Add `-Dtexture.benchmark.entries=16000` to time one fresh cache build and three
+warm passes with synthetic sprites.
 It generates a cold cache of small mock hulls and times three reloads with deferred uploads.
 Each reload must reuse sprites without decoding them or rewriting the unchanged index.
 The results measure cache processing only, excluding actual game startup and combat.

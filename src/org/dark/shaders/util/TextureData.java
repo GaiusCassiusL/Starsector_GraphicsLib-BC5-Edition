@@ -848,7 +848,7 @@ public class TextureData {
                             1024L * 1024L));
                     if (GraphicsLibSettings.normalCacheMaxSizeMB() == 0
                             && Runtime.getRuntime().availableProcessors() > 1) {
-                        parallelNormalBatch = new ParallelNormalBatch();
+                        parallelNormalBatch = new ParallelNormalBatch(index);
                     }
                 }
                 autoGenMissingNormalMapsInner(true);
@@ -2150,6 +2150,9 @@ public class TextureData {
         return new PreparedNormal(image, normal, encodeNormalMapBC5(normal, width, height));
     }
 
+    // resolveConflict drains jobs for the same sprite, mapping or DDS path before reuse.
+    private record BC5Miss(BC5Cache.Index index, String file, BC5Cache.Source source) {}
+
     private static final class PendingNormal {
         final String sprite;
         final String key;
@@ -2158,10 +2161,11 @@ public class TextureData {
         final ObjectType type;
         final int frame;
         final boolean autoGenOverride;
+        final BC5Miss miss;
         final Future<PreparedNormal> future;
 
         PendingNormal(String sprite, String key, ObjectType type, int frame,
-                boolean autoGenOverride, Future<PreparedNormal> future) {
+                boolean autoGenOverride, BC5Miss miss, Future<PreparedNormal> future) {
             this.sprite = sprite;
             this.key = key;
             this.dataKey = getTextureDataKey(key, type, frame);
@@ -2169,23 +2173,29 @@ public class TextureData {
             this.type = type;
             this.frame = frame;
             this.autoGenOverride = autoGenOverride;
+            this.miss = miss;
             this.future = future;
         }
     }
 
     static final class ParallelNormalBatch {
         private static final int MAX_PIXELS = 512 * 512;
+        private final BC5Cache.Index index;
         private final int workers = Math.min(4, Runtime.getRuntime().availableProcessors());
         private final ExecutorService executor = Executors.newFixedThreadPool(workers);
         private final ArrayDeque<PendingNormal> pending = new ArrayDeque<>();
+
+        ParallelNormalBatch(BC5Cache.Index index) {
+            this.index = index;
+        }
 
         boolean submit(String spritePath, String key, ObjectType type, int frame,
                 boolean autoGenOverride) {
             if (pending.size() >= workers) {
                 finishOne();
             }
-            if (BC5Capabilities.select(GraphicsLibSettings.normalCacheFormat())
-                    != NormalCacheFormat.BC5) {
+            if (index != bc5CacheIndex || BC5Capabilities.select(
+                    GraphicsLibSettings.normalCacheFormat()) != NormalCacheFormat.BC5) {
                 return false;
             }
             try {
@@ -2194,8 +2204,6 @@ public class TextureData {
                 final String file = SandboxFileIO.child(graphicsLibPath,
                         filePathForCache(key, type, frame, NormalCacheFormat.BC5));
                 final BC5Cache.Source source = resolveSource(spritePath);
-                final BC5Cache.Index index = getBC5Index(
-                        SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR));
                 if (index.validFileFingerprint(file, source, BC5GenerationFingerprint.VALUE,
                         BC5Encoder.MIP_FULL_CHAIN) != null) {
                     return false;
@@ -2224,7 +2232,7 @@ public class TextureData {
                 final Future<PreparedNormal> future = executor.submit(() ->
                         encodeParallelNormal(preparedImage, argb, width, height, alpha));
                 pending.addLast(new PendingNormal(spritePath, key, type, frame,
-                        autoGenOverride, future));
+                        autoGenOverride, new BC5Miss(index, file, source), future));
                 return true;
             } catch (IOException | RuntimeException e) {
                 Global.getLogger(TextureData.class).log(Level.WARN,
@@ -2279,7 +2287,7 @@ public class TextureData {
                     GraphicsLibSettings.normalCacheFormat());
             associateGeneratedNormal(job.sprite, job.key, job.type, job.frame,
                     job.autoGenOverride, autoGenNormalEntry(job.sprite, job.key, job.type,
-                            job.frame, format, prepared));
+                            job.frame, format, prepared, job.miss));
         }
 
         void close() {
@@ -2332,15 +2340,16 @@ public class TextureData {
 
     private static TextureEntry autoGenNormalEntry(String spritePath, String key,
             ObjectType type, int frame, NormalCacheFormat format) {
-        return autoGenNormalEntry(spritePath, key, type, frame, format, null);
+        return autoGenNormalEntry(spritePath, key, type, frame, format, null, null);
     }
 
     private static TextureEntry autoGenNormalEntry(String spritePath, String key,
-            ObjectType type, int frame, NormalCacheFormat format, PreparedNormal prepared) {
+            ObjectType type, int frame, NormalCacheFormat format, PreparedNormal prepared,
+            BC5Miss miss) {
         if (!isLoadNormal() || !GraphicsLibSettings.autoGenNormals()) {
             return null;
         }
-        if (format != NormalCacheFormat.BC5) {
+        if (format != NormalCacheFormat.BC5 || miss == null || miss.index != bc5CacheIndex) {
             prepared = null;
         }
 
@@ -2354,15 +2363,18 @@ public class TextureData {
         String filePath = filePathForCache(key, type, frame, format);
         final String graphicsLibPath = Global.getSettings().getModManager()
                 .getModSpec("shaderLib").getPath();
-        String bc5Directory = null;
         String bc5File = null;
         BC5Cache.Source source = null;
         BC5Cache.Index bc5Index = null;
 
         SpriteAPI normalSprite;
-        if (format == NormalCacheFormat.BC5) {
+        if (prepared != null) {
+            bc5File = miss.file;
+            source = miss.source;
+            bc5Index = miss.index;
+        } else if (format == NormalCacheFormat.BC5) {
             try {
-                bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
+                final String bc5Directory = SandboxFileIO.child(graphicsLibPath, BC5_CACHE_DIR);
                 bc5File = SandboxFileIO.child(graphicsLibPath, filePath);
                 source = resolveSource(spritePath);
                 bc5Index = getBC5Index(bc5Directory);
@@ -2428,41 +2440,17 @@ public class TextureData {
             return null;
         }
 
-        final Class<?> fileClass;
-        final Class<?> imageIoClass;
-        final MethodHandle filePathConstructor;
-        final MethodHandle imageioRead;
-        final MethodHandle imageioWrite;
-
-        try {
-            fileClass = Class.forName("java.io.File", false, Class.class.getClassLoader());
-            imageIoClass = Class.forName("javax.imageio.ImageIO", true, Class.class.getClassLoader());
-            filePathConstructor = MethodHandles.lookup().findConstructor(fileClass, MethodType.methodType(void.class, String.class, String.class));
-            imageioRead = MethodHandles.lookup().findStatic(imageIoClass, "read",
-                    MethodType.methodType(BufferedImage.class, InputStream.class));
-            imageioWrite = MethodHandles.lookup().findStatic(imageIoClass, "write", MethodType.methodType(boolean.class, RenderedImage.class, String.class, fileClass));
-        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException e) {
-            Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to reflect when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
-            return null;
-        }
-
         BufferedImage sourceImage = prepared != null ? prepared.image
                 : source == null ? null : source.takeResolvedImage();
         if (sourceImage == null) {
-            try (InputStream input = Global.getSettings().openStream(spritePath)) {
-                sourceImage = (BufferedImage) imageioRead.invoke(input);
-            } catch (Throwable e) {
+            try {
+                sourceImage = readSourceImage(spritePath);
+            } catch (IOException e) {
                 Global.getLogger(TextureData.class).log(Level.ERROR,
                         "Failed to read source image when generating normal map for " + key
                         + " (" + type.name() + frameStr + "): " + e.getMessage());
                 return null;
             }
-        }
-        if (sourceImage == null) {
-            Global.getLogger(TextureData.class).log(Level.ERROR,
-                    "Unsupported source image when generating normal map for " + key
-                    + " (" + type.name() + frameStr + "): " + spritePath);
-            return null;
         }
         final int trueWidth = sourceImage.getWidth();
         final int trueHeight = sourceImage.getHeight();
@@ -2523,9 +2511,6 @@ public class TextureData {
                 final byte[] fileFingerprint = BC5Cache.write(bc5File, encoded,
                         sourceFingerprint,
                         BC5GenerationFingerprint.VALUE);
-                if (bc5Index == null) {
-                    bc5Index = getBC5Index(bc5Directory);
-                }
                 bc5Index.put(bc5File, source, sourceFingerprint,
                         BC5GenerationFingerprint.VALUE, fileFingerprint, trueWidth, trueHeight,
                         BC5Encoder.MIP_FULL_CHAIN);
@@ -2575,6 +2560,12 @@ public class TextureData {
 
         final BufferedImage normalImage = rgbaToBufferedImage(normalRgbaData, trueWidth, trueHeight);
         try {
+            final Class<?> fileClass = Class.forName("java.io.File", false, Class.class.getClassLoader());
+            final Class<?> imageIoClass = Class.forName("javax.imageio.ImageIO", true, Class.class.getClassLoader());
+            final MethodHandle filePathConstructor = MethodHandles.lookup().findConstructor(fileClass,
+                    MethodType.methodType(void.class, String.class, String.class));
+            final MethodHandle imageioWrite = MethodHandles.lookup().findStatic(imageIoClass, "write",
+                    MethodType.methodType(boolean.class, RenderedImage.class, String.class, fileClass));
             final Object cacheDir = filePathConstructor.invoke(graphicsLibPath, CACHE_DIR);
             final MethodHandle fileExists = MethodHandles.lookup().bind(cacheDir, "exists", MethodType.methodType(boolean.class));
             if (!((boolean) fileExists.invoke())) {
@@ -2584,9 +2575,6 @@ public class TextureData {
 
             final Object normalFile = filePathConstructor.invoke(graphicsLibPath, filePath);
             imageioWrite.invoke((RenderedImage) normalImage, "png", normalFile);
-        } catch (NoSuchMethodException | IllegalAccessException e) {
-            Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to write file when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
-            return null;
         } catch (Throwable e) {
             Global.getLogger(TextureData.class).log(Level.ERROR, "Failed to write file when generating normal map for " + key + " (" + type.name() + frameStr + "): " + e.getMessage());
             return null;
@@ -2729,19 +2717,39 @@ public class TextureData {
         return source;
     }
 
-    private static BufferedImage readSourceImage(String path) throws IOException {
-        try {
-            final Class<?> imageIoClass = Class.forName("javax.imageio.ImageIO", true,
-                    Class.class.getClassLoader());
-            final MethodHandle imageioRead = MethodHandles.lookup().findStatic(imageIoClass,
-                    "read", MethodType.methodType(BufferedImage.class, InputStream.class));
-            try (InputStream input = Global.getSettings().openStream(path)) {
-                final BufferedImage image = (BufferedImage) imageioRead.invoke(input);
-                if (image == null) {
-                    throw new IOException("Unsupported source image: " + path);
-                }
-                return image;
+    // Bind once using the same JDK class loader as SandboxFileIO. A per-image memory
+    // stream avoids temporary files without changing ImageIO settings for other mods.
+    private static final class SourceImageReader {
+        static final MethodHandle MEMORY_STREAM;
+        static final MethodHandle READ;
+
+        static {
+            try {
+                final ClassLoader bootstrap = Class.class.getClassLoader();
+                final Class<?> memoryStream = Class.forName(
+                        "javax.imageio.stream.MemoryCacheImageInputStream", false, bootstrap);
+                final Class<?> imageStream = Class.forName("javax.imageio.stream.ImageInputStream", false, bootstrap);
+                final Class<?> imageIO = Class.forName("javax.imageio.ImageIO", true, bootstrap);
+                final MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                MEMORY_STREAM = lookup.findConstructor(memoryStream,
+                        MethodType.methodType(void.class, InputStream.class));
+                READ = lookup.findStatic(imageIO, "read", MethodType.methodType(BufferedImage.class, imageStream));
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
             }
+        }
+    }
+
+    private static BufferedImage readSourceImage(String path) throws IOException {
+        try (InputStream input = Global.getSettings().openStream(path)) {
+            final AutoCloseable stream = (AutoCloseable) SourceImageReader.MEMORY_STREAM.invoke(input);
+            final BufferedImage image = (BufferedImage) SourceImageReader.READ.invoke(stream);
+            if (image == null) {
+                // ImageIO closes the stream itself only when it selects a reader.
+                stream.close();
+                throw new IOException("Unsupported source image: " + path);
+            }
+            return image;
         } catch (IOException e) {
             throw e;
         } catch (Throwable e) {

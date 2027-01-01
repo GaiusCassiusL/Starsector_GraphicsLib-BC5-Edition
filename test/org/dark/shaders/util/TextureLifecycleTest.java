@@ -8,6 +8,7 @@ import com.fs.starfarer.api.combat.ShipAPI;
 import com.fs.starfarer.api.combat.ShipHullSpecAPI;
 import com.fs.starfarer.api.graphics.SpriteAPI;
 import java.awt.image.BufferedImage;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -150,19 +152,39 @@ public final class TextureLifecycleTest {
     private void testResetAndOverwrite() throws Exception {
         addShip("override", "sprite.png", true);
         set(GraphicsLibSettings.class, "preloadAllMaps", true);
-        TextureData.autoGenMissingNormalMaps();
+        // A default ImageIO.read(InputStream) would try to create a temporary file here.
+        final boolean useCache = ImageIO.getUseCache();
+        final File cacheDirectory = ImageIO.getCacheDirectory();
+        final Path unavailable = Files.createDirectory(root.resolve("imageio-temp"));
+        try {
+            ImageIO.setUseCache(true);
+            ImageIO.setCacheDirectory(unavailable.toFile());
+            Files.delete(unavailable);
+            TextureData.autoGenMissingNormalMaps();
+            check(ImageIO.getUseCache() && unavailable.toFile().equals(ImageIO.getCacheDirectory()),
+                    "leave other mods' ImageIO settings intact");
+        } finally {
+            ImageIO.setCacheDirectory(cacheDirectory);
+            ImageIO.setUseCache(useCache);
+        }
         TextureEntry first = entry("override", false);
+        check(first != null && first.storage == TextureStorage.BC5 && sourceReads == 1,
+                "cold BC5 generation reads once without an ImageIO temp directory");
         check(!first.autoGen && first.ownedTexture, "override rendering policy");
         int owned = first.textureId;
         Path file = root.resolve(first.spriteName);
+        byte[] initialDDS = Files.readAllBytes(file);
         TextureData.resetGeneratedNormalTextures();
         check(!GL11.glIsTexture(owned), "reset releases generated override");
         TextureData.autoGenMissingNormalMaps();
         check(entry("override", false) != first && Files.isRegularFile(file), "reset keeps active DDS");
         checkUnchangedCache();
         TextureEntry beforeClear = entry("override", false);
+        set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", 1); // force sequential generation
         TextureData.clearGeneratedBC5Cache();
+        set(GraphicsLibSettings.class, "normalCacheMaxSizeMB", 0);
         check(entry("override", false) != beforeClear && Files.isRegularFile(file), "cache clear rebuilds overrides");
+        check(Arrays.equals(initialDDS, Files.readAllBytes(file)), "sequential and batched DDS bytes agree");
         set(GraphicsLibSettings.class, "normalCacheFormat", NormalCacheFormat.PNG);
         TextureData.resetGeneratedNormalTextures();
         TextureData.autoGenMissingNormalMaps();
@@ -333,7 +355,10 @@ public final class TextureLifecycleTest {
         for (int i = 0; i < count; i++) {
             addShip("benchmark_" + i, "graphics/ships/benchmark_" + i + ".png", false);
         }
+        long start = System.nanoTime();
         TextureData.autoGenMissingNormalMaps();
+        System.out.printf("Cold BC5 pass (%d mappings): %.1f ms%n", count, (System.nanoTime() - start) / 1e6);
+        check(sourceReads == count, "cold pass should read each source once");
         checkUnchangedCache();
     }
 
