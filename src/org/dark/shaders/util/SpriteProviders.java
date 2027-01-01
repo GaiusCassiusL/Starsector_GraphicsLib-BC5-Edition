@@ -20,6 +20,7 @@ import org.json.JSONObject;
 final class SpriteProviders {
     private final List<Root> roots;
     private final String game;
+    private final String originalSnapshot;
     private final Set<String> oldRoots = new HashSet<>();
     private final Map<String, String> before = new HashMap<>();
     private final Map<String, String> after = new HashMap<>();
@@ -54,6 +55,7 @@ final class SpriteProviders {
     SpriteProviders(List<Root> roots, String game, String snapshot) {
         this.roots = roots;
         this.game = game;
+        this.originalSnapshot = snapshot;
         for (int i = 0; i < roots.size(); ++i) {
             this.order.put(roots.get(i).key, i);
         }
@@ -153,6 +155,9 @@ final class SpriteProviders {
     }
 
     String encode() throws JSONException {
+        if (same && valid && after.equals(before)) {
+            return originalSnapshot;
+        }
         JSONObject data = new JSONObject();
         JSONObject paths = new JSONObject();
         JSONArray mods = new JSONArray();

@@ -10,7 +10,7 @@
 <project name="Graphics" default="default" basedir=".">
     <description>Builds, tests, and runs the project Graphics.</description>
     <import file="nbproject/build-impl.xml"/>
-    <property name="graphicslib.version" value="1.12.3"/>
+    <property name="graphicslib.version" value="1.12.4"/>
     <property name="release.output.dir" location="dist"/>
     <property name="release.stage.dir" location="build/release"/>
     <property name="release.jar" location="dist/Graphics.jar"/>
@@ -70,6 +70,23 @@
               failonerror="true">
             <classpath path="${run.test.classpath}"/>
             <jvmarg value="-Djava.library.path=${starsector.native.dir}"/>
+        </java>
+    </target>
+
+    <property name="texture.benchmark.entries" value="0"/>
+    <target name="phase5-texture-test" depends="compile"
+            description="Exercise generated textures with a headless OpenGL context and the native encoder.">
+        <mkdir dir="${build.test.classes.dir}"/>
+        <javac srcdir="${test.src.dir}" destdir="${build.test.classes.dir}"
+               source="${javac.source}" target="${javac.target}" includeantruntime="false"
+               includes="**/TextureLifecycleTest.java">
+            <classpath path="${javac.test.classpath}"/>
+        </javac>
+        <java classname="org.dark.shaders.util.TextureLifecycleTest" fork="true" failonerror="true">
+            <classpath path="${run.test.classpath}"/>
+            <jvmarg value="-Djava.library.path=${starsector.native.dir}"/>
+            <arg value="${bc5.native.library}"/>
+            <arg value="${texture.benchmark.entries}"/>
         </java>
     </target>
 
@@ -158,6 +175,8 @@
                 <exclude name="jars/Graphics.jar"/>
             </fileset>
         </copy>
+        <copy file="README.md" todir="${windows.stage.dir}"/>
+        <copy file="README.md" todir="${linux.stage.dir}"/>
         <copy file="${release.jar}" tofile="${windows.stage.dir}/jars/Graphics.jar"/>
         <copy file="${release.jar}" tofile="${linux.stage.dir}/jars/Graphics.jar"/>
     </target>
@@ -220,8 +239,28 @@
              basedir="${release.stage.dir}/linux" filesonly="true"/>
     </target>
 
-    <target name="package-release" depends="package-windows,package-linux"
-            description="Build target-specific complete mod archives from prebuilt native release binaries."/>
+    <!-- Version Checker provides one download URL. Reuse the identical common
+         files and ship both verified encoders for TriOS to install on either OS. -->
+    <target name="package-trios" depends="-assert-release-identity">
+        <mkdir dir="${release.output.dir}"/>
+        <copy file="${windows.stage.dir}/graphicsLib.version" todir="${release.output.dir}" overwrite="true"/>
+        <concat destfile="${release.stage.dir}/checksums.sha256" binary="true">
+            <filelist dir="${windows.stage.dir}/native" files="checksums.sha256"/>
+            <filelist dir="${linux.stage.dir}/native" files="checksums.sha256"/>
+        </concat>
+        <touch file="${release.stage.dir}/checksums.sha256" millis="${release.timestamp}"/>
+        <delete file="${release.output.dir}/GraphicsLib-${graphicslib.version}-trios.zip"/>
+        <zip destfile="${release.output.dir}/GraphicsLib-${graphicslib.version}-trios.zip"
+             filesonly="true" duplicate="fail">
+            <fileset dir="${release.stage.dir}/windows" excludes="*/native/checksums.sha256"/>
+            <fileset dir="${release.stage.dir}/linux" includes="*/native/linux-x86_64/**"/>
+            <zipfileset file="${release.stage.dir}/checksums.sha256"
+                        fullpath="GraphicsLib-BC5-Edition/native/checksums.sha256"/>
+        </zip>
+    </target>
+
+    <target name="package-release" depends="package-windows,package-linux,package-trios"
+            description="Build both platform archives, the TriOS archive and the release version file."/>
     <!--
 
     There exist several targets which are by default empty and which can be 

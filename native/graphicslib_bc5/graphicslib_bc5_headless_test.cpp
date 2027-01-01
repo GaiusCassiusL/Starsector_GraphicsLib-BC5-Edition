@@ -235,7 +235,7 @@ void test_parallel_normal_generation()
     require(parallel[3] == 64 && parallel[7] == 255,
             "normal generation preserves source alpha");
 
-    for (const auto [thin_width, thin_height] :
+    for (const auto& [thin_width, thin_height] :
             {std::pair<int, int>{1, 9}, std::pair<int, int>{9, 1}}) {
         std::vector<int32_t> thin_source(
                 static_cast<std::size_t>(thin_width) * thin_height, 0xff808080U);

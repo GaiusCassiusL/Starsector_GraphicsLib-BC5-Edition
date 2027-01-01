@@ -103,7 +103,7 @@ public class GraphicsLibSettings {
         enableShaders = settings.getBoolean("enableShaders");
         toggleKey = settings.getInt("toggleKey");
         reloadKey = settings.getInt("reloadKey");
-        normalCacheFormat = parseNormalCacheFormat(settings.getString("normalCacheFormat"));
+        normalCacheFormat = parseNormalCacheFormat(settings.optString("normalCacheFormat", "AUTO"));
         normalCacheMaxSizeMB = Math.max(0, settings.optInt("normalCacheMaxSizeMB", 0));
         if (enableShaders) {
             aaCompatMode = settings.getBoolean("aaCompatMode");

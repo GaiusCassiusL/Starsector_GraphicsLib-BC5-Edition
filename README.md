@@ -6,11 +6,24 @@
 
 Source code and assets for GraphicsLib, a graphics and shader library for Starsector.
 
-## 1.12.3 installation
+## 1.12.4 installation
 
-Extract the Windows package into Starsector's mods directory. Back up the old folder outside mods
-and keep only one GraphicsLib installation enabled. Preserve custom settings and the existing
-BC5 cache if desired. This fork does not register with the upstream version checker.
+[![Install with TriOS](https://trilink.wispborne.com/badges/install-badge-forthebadge.svg)](https://trilink.wispborne.com/open.html?mod=%7B%22url%22%3A%22https%3A%2F%2Fgithub.com%2FGaiusCassiusL%2FStarsector_GraphicsLib-BC5-Edition%2Freleases%2Flatest%2Fdownload%2FgraphicsLib.version%22%2C%22id%22%3A%22shaderLib%22%7D&dep=%7B%22url%22%3A%22https%3A%2F%2Fraw.githubusercontent.com%2FLazyWizard%2Flazylib%2Fmaster%2Fmod%2Flazylib.version%22%2C%22id%22%3A%22lw_lazylib%22%2C%22version%22%3A%223.0.0%22%7D)
+
+**TriOS** users can click the badge once the first BC5 Edition release is published.
+Review the install prompt for GraphicsLib and LazyLib 3.0.0 or newer. The TriOS ZIP
+includes both Windows and Linux x86-64 encoders. GraphicsLib loads the matching library.
+TriOS checks this fork's published releases for updates and changelogs.
+
+**Switching from another GraphicsLib build?** Both editions use the `shaderLib` ID.
+Back up the previous folder outside `mods` before installing, especially if TriOS
+already lists GraphicsLib. Keep only one copy enabled. You can preserve custom
+settings and the existing BC5 cache.
+
+**Manual installation** uses the Windows or Linux x86-64 ZIP from
+[GitHub Releases](https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases).
+Extract the mod folder into Starsector's `mods` directory. GitHub's source archives
+omit the compiled JAR and native libraries.
 
 The first BC5 pass inventories sprite providers. Later launches reuse entries whose ordered
 providers are unchanged. Changes to provider versions, paths, overrides or load order can trigger
@@ -18,7 +31,11 @@ selective validation. When editing sprites in place, bump the mod version or cle
 with Starsector closed. Core weapon and missile shader maps are preloaded even with general
 map preloading disabled.
 
-## Requirements
+The default cache format is `AUTO`. GraphicsLib tries BC5 when supported and falls back to PNG.
+The 64-bit auxiliary buffer is off by default. Existing settings files without the cache options
+load with automatic format selection and no BC5 disk limit.
+
+## Build requirements
 
 - JDK 21
 - Apache Ant 1.10+
@@ -38,17 +55,38 @@ Templars is optional at runtime and is not required to compile GraphicsLib.
    ant clean jar
    ```
 
-The compiled library is written to `dist/Graphics.jar`. For a complete mod package, copy that JAR to `src/jars/Graphics.jar` and use `src/` as the mod root.
+The compiled library is written to `dist/Graphics.jar`. To test a local build, copy it to
+`src/jars/Graphics.jar` and use `src/` as the mod root. For BC5, also place the native
+library in `src/native/windows-x86_64/` or `src/native/linux-x86_64/` for your platform.
+The Java build alone can use PNG caching.
 
-Release CI builds the native encoder and then runs `ant clean jar package-release` on the
-configured release runner. This produces `dist/GraphicsLib-<version>-windows.zip` and
-`dist/GraphicsLib-<version>-linux.zip`. Packaging fails if either native library, its
-SHA-256 manifest entry, or the third-party license is missing. Each archive contains
-only its platform's native library, while the build verifies that every non-native
-file is byte-identical between the two archives. Windows releases statically link
+The self-hosted Windows release runner uses the classpaths in `nbproject/ci.properties`.
+Both the Java matrix and packaging pass the selected JDK home explicitly.
+
+Release CI builds the native encoders and runs `ant clean jar package-release` on the
+configured release runner. Packaging checks both native libraries, their SHA-256
+manifest entries, the third-party license and the identical common files.
+The Windows and Linux ZIPs each contain their own encoder. Windows releases statically link
 the Microsoft C/C++ runtime, so users do not need the Visual C++ Redistributable.
 The manifest is a release-build integrity check only; runtime loading permits
 locally rebuilt or relocated native libraries.
+
+### Publishing TriOS updates
+
+1. Keep the version in `src/mod_info.json`, `src/graphicsLib.version` and `build.xml`
+   in sync. Update the versioned download and changelog URLs in `src/graphicsLib.version`.
+2. Tag the release `v<version>` and download the complete-mods workflow artifact.
+   To check a local build, run `pwsh -File tools/Test-TriOS.ps1 -DistDirectory dist`.
+3. Attach all four files from the artifact to the same GitHub Release before publishing
+   it as the latest stable release. Keep the filenames unchanged.
+   - `graphicsLib.version`
+   - `GraphicsLib-<version>-trios.zip`
+   - `GraphicsLib-<version>-windows.zip`
+   - `GraphicsLib-<version>-linux.zip`
+
+The [update feed](https://github.com/GaiusCassiusL/Starsector_GraphicsLib-BC5-Edition/releases/latest/download/graphicsLib.version)
+tracks the latest stable release. The feed pins its ZIP and changelog to that release's tag,
+so a development commit cannot announce an unpublished update.
 
 ## BC5 compatibility boundary
 
@@ -70,7 +108,21 @@ runs the cache/security/persistence tests. `ant phase5-opengl-test
 -Dstarsector.native.dir=<LWJGL-native-directory>` runs the headless RGTC upload
 and rendered-alpha comparison. `ant phase5-native-normal-test
 -Dbc5.native.library=<native-library>` compares native normal generation against
-the Java fallback. Native tests are registered with CTest:
+the Java fallback.
+
+Run the texture lifecycle tests with the native library and the LWJGL native directory
+for your platform. They use a temporary cache, mock game settings and a real OpenGL context.
+
+```text
+ant phase5-texture-test -Dbc5.native.library=<native-library> -Dstarsector.native.dir=<LWJGL-native-directory>
+```
+
+Add `-Dtexture.benchmark.entries=16000` to run the synthetic warm-cache benchmark instead.
+It generates a cold cache of small mock hulls and times three reloads with deferred uploads.
+Each reload must reuse sprites without decoding them or rewriting the unchanged index.
+The results measure cache processing only, excluding actual game startup and combat.
+
+Native tests are registered with CTest:
 
 ```text
 cmake -S native/graphicslib_bc5 -B native-build -DBUILD_TESTING=ON

@@ -1,3 +1,15 @@
+Version 1.12.4 BC5 Edition (Starsector 0.98.5a-RC8)
+- Add TriOS installation, update checks and changelogs for BC5 Edition releases. The TriOS package supports Windows and Linux x86-64.
+- Keep shared textures alive until their last mapping is replaced. Release the owned BC5 map without deleting the diffuse sprite.
+- Share one PNG across material, normal and surface maps while preserving each mapping's magnitude and preload settings.
+- Respect individual autogeneration tags on hulls and weapons sharing a sprite.
+- Retry missing sprites after a cache reset without propagating failed lookups to other mappings.
+- Retain PNG fallbacks when a cached DDS cannot be regenerated.
+- Refresh generated override maps after cache resets and format changes.
+- Accept legacy settings and align defaults with LunaLib and the Default preset (AUTO cache, 64-bit buffer off).
+- Reuse the resolved cache directory, prune in one pass and skip unchanged index writes.
+- Fix Windows and Linux native builds and share Java release settings between CI jobs.
+
 Version 1.12.3 BC5 Edition (Starsector 0.98.5a-RC8)
 - Track sprite providers to reuse BC5 entries across unrelated mod changes.
 - Preload core weapon and missile shader maps and improve texture fallback handling.

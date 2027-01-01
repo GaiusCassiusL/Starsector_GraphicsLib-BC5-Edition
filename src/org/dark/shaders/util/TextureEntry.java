@@ -1,6 +1,8 @@
 package org.dark.shaders.util;
 
 import com.fs.starfarer.api.graphics.SpriteAPI;
+import java.util.ArrayList;
+import java.util.List;
 import org.lwjgl.opengl.GL11;
 
 /**
@@ -13,7 +15,7 @@ import org.lwjgl.opengl.GL11;
 public class TextureEntry {
 
     public SpriteAPI sprite;
-    public final String spriteName;
+    public String spriteName;
     public String sourceName;
     String generationKey;
     TextureData.ObjectType generationType;
@@ -24,12 +26,17 @@ public class TextureEntry {
     public boolean loaded;
     public final boolean alwaysPreload;
     public int textureId;
-    public final TextureStorage storage;
+    public TextureStorage storage;
     public boolean ownedTexture;
     public int width;
     public int height;
     public int mipCount;
     public long vramSize;
+
+    // Only distinct rendering policies need separate entries. Their texture is
+    // loaded, accounted for and released once, through the original entry.
+    private TextureEntry owner;
+    private List<TextureEntry> aliases;
 
     public TextureEntry(SpriteAPI sprite, String spriteName, float magnitude, boolean autoGen, boolean validToLoad, boolean loaded, boolean alwaysPreload) {
         this(sprite, spriteName, magnitude, autoGen, validToLoad, loaded, alwaysPreload,
@@ -66,8 +73,12 @@ public class TextureEntry {
     }
 
     public TextureEntry(TextureEntry entry) {
-        this(entry.sprite, entry.spriteName, entry.magnitude, entry.autoGen, entry.validToLoad, entry.loaded,
-                entry.alwaysPreload, entry.textureId, entry.storage, false, entry.width, entry.height,
+        this(entry, entry.magnitude, entry.autoGen, entry.alwaysPreload);
+    }
+
+    private TextureEntry(TextureEntry entry, float magnitude, boolean autoGen, boolean alwaysPreload) {
+        this(entry.sprite, entry.spriteName, magnitude, autoGen, entry.validToLoad, entry.loaded,
+                alwaysPreload, entry.textureId, entry.storage, false, entry.width, entry.height,
                 entry.mipCount, entry.vramSize);
         sourceName = entry.sourceName;
         generationKey = entry.generationKey;
@@ -77,6 +88,61 @@ public class TextureEntry {
 
     public TextureEntry() {
         this(null, null, 0f, false, false, false, false);
+    }
+
+    TextureEntry textureOwner() {
+        return owner == null ? this : owner;
+    }
+
+    TextureEntry forMapping(float magnitude, boolean autoGen, boolean alwaysPreload) {
+        if (owner != null) {
+            return owner.forMapping(magnitude, autoGen, alwaysPreload);
+        }
+        if (this.magnitude == magnitude && this.autoGen == autoGen && this.alwaysPreload == alwaysPreload) {
+            return this;
+        }
+        if (aliases == null) {
+            aliases = new ArrayList<>();
+        }
+        for (TextureEntry alias : aliases) {
+            if (alias.magnitude == magnitude && alias.autoGen == autoGen && alias.alwaysPreload == alwaysPreload) {
+                return alias;
+            }
+        }
+        TextureEntry alias = new TextureEntry(this, magnitude, autoGen, alwaysPreload);
+        alias.owner = this;
+        aliases.add(alias);
+        return alias;
+    }
+
+    // Keep public fields on previously returned mappings current across reloads.
+    void refreshAliases() {
+        if (aliases != null) {
+            for (TextureEntry alias : aliases) {
+                alias.copyTextureState(this);
+            }
+        }
+    }
+
+    // A failed DDS rewrite may have produced a PNG instead. Transfer the backing
+    // texture while retaining this mapping's generation key, tags and magnitude.
+    void adoptGeneratedTexture(TextureEntry replacement) {
+        copyTextureState(replacement);
+        ownedTexture = replacement.ownedTexture;
+        replacement.ownedTexture = false;
+    }
+
+    private void copyTextureState(TextureEntry replacement) {
+        sprite = replacement.sprite;
+        spriteName = replacement.spriteName;
+        storage = replacement.storage;
+        textureId = replacement.textureId;
+        width = replacement.width;
+        height = replacement.height;
+        mipCount = replacement.mipCount;
+        vramSize = replacement.vramSize;
+        loaded = replacement.loaded;
+        validToLoad = replacement.validToLoad;
     }
 
     public final void refreshSpriteMetadata() {
@@ -104,6 +170,7 @@ public class TextureEntry {
         ownedTexture = false;
         loaded = false;
         GL11.glDeleteTextures(ownedTextureId);
+        refreshAliases();
     }
 
     public void markSpriteUnloaded() {
@@ -113,6 +180,7 @@ public class TextureEntry {
         sprite = null;
         textureId = 0;
         loaded = false;
+        refreshAliases();
     }
 
     public static long calculateBC5VramBytes(int width, int height, int mipCount) {

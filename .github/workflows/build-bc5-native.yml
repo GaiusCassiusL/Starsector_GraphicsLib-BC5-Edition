@@ -5,9 +5,15 @@ on:
   pull_request:
     paths:
       - "native/**"
-      - "src/org/dark/shaders/util/BC5*.java"
+      - "src/org/dark/shaders/util/*.java"
+      - "src/mod_info.json"
+      - "src/graphicsLib.version"
+      - "src/data/config/version/version_files.csv"
+      - "tools/Test-TriOS.ps1"
+      - "README.md"
       - "test/**"
       - "build.xml"
+      - "nbproject/*.properties"
       - ".github/workflows/build-bc5-native.yml"
   push:
     branches:
@@ -23,6 +29,17 @@ env:
   SOURCE_DATE_EPOCH: "1789401600"
 
 jobs:
+  trios:
+    name: TriOS metadata and install link
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check the registered feed, dependency and release URLs
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
+          ./tools/Test-TriOS.ps1 -ReleaseTag $tag
+
   build:
     strategy:
       fail-fast: false
@@ -51,10 +68,7 @@ jobs:
             --output "${{ matrix.archive }}"
           echo "${{ matrix.archive_sha256 }}  ${{ matrix.archive }}" | sha256sum --check -
           mkdir ispc
-          case "${{ matrix.archive }}" in
-            *.zip) unzip -q "${{ matrix.archive }}" -d ispc ;;
-            *) tar -xzf "${{ matrix.archive }}" -C ispc ;;
-          esac
+          (cd ispc && cmake -E tar xf "../${{ matrix.archive }}")
           ispc_bin="$(find "$PWD/ispc" -type f \( -name ispc -o -name ispc.exe \) | head -1)"
           test -n "$ispc_bin"
           echo "$(dirname "$ispc_bin")" >> "$GITHUB_PATH"
@@ -113,6 +127,7 @@ jobs:
           retention-days: 14
 
   java-compatibility:
+    needs: build
     name: Java ${{ matrix.java }}
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: [self-hosted, Windows, X64, graphicslib-release]
@@ -123,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
-      - uses: actions/setup-java@7a445ee88d4e23b52c33d4a5327b181b1c5c7c5b
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
@@ -132,17 +147,24 @@ jobs:
         shell: pwsh
         run: |
           java -version
-          ant clean phase5-test jar "-Dplatforms.JDK_17.home=$env:JAVA_HOME"
+          ant -propertyfile nbproject/ci.properties clean phase5-test jar "-Dplatforms.JDK_17.home=$env:JAVA_HOME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $findings = & jdeps --jdk-internals --recursive build/release17/classes 2>&1
           if ($LASTEXITCODE -ne 0 -or $findings) {
             $findings | Write-Error
             throw "jdeps --jdk-internals found a problem"
           }
 
-      - name: Run OpenGL integration test
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: graphicslib-bc5-windows-x86_64
+          path: native-artifacts
+
+      - name: Run OpenGL, native and texture lifecycle tests
         shell: pwsh
         run: >
-          ant phase5-opengl-test
+          ant -propertyfile nbproject/ci.properties phase5-opengl-test phase5-native-normal-test phase5-texture-test
+          "-Dbc5.native.library=$PWD/native-artifacts/src/native/windows-x86_64/graphicslib_bc5.dll"
           "-Dplatforms.JDK_17.home=$env:JAVA_HOME"
           "-Dstarsector.native.dir=C:\Apps\Starsector\starsector-core\native\windows"
 
@@ -165,7 +187,7 @@ jobs:
 
   package:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, java-compatibility, trios]
     runs-on: [self-hosted, Windows, X64, graphicslib-release]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -175,6 +197,11 @@ jobs:
           pattern: graphicslib-bc5-*
           path: native-artifacts
           merge-multiple: true
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
 
       - name: Stage native libraries and manifest
         shell: pwsh
@@ -198,11 +225,13 @@ jobs:
       - name: Build and package complete mods
         shell: pwsh
         run: >
-          ant clean jar package-release
-          "-Dlibs.Starsector.classpath=C:\Apps\Starsector\starsector-core\starfarer.api.jar;C:\Apps\Starsector\starsector-core\lwjgl.jar;C:\Apps\Starsector\starsector-core\lwjgl_util.jar;C:\Apps\Starsector\starsector-core\json.jar;C:\Apps\Starsector\starsector-core\log4j-1.2.9.jar"
-          "-Dlibs.LazyLib.classpath=C:\Apps\Starsector\mods\LazyLib-3.0.0\jars\LazyLib.jar"
-          "-Dlibs.LunaLib.classpath=C:\Apps\Starsector\mods\LunaLib-2.0.5\jars\LunaLib.jar"
+          ant -propertyfile nbproject/ci.properties clean jar package-release
+          "-Dplatforms.JDK_17.home=$env:JAVA_HOME"
           "-Dgraphicslib.version=${{ env.GRAPHICSLIB_VERSION }}"
+
+      - name: Verify the release feed and all three mod archives
+        shell: pwsh
+        run: ./tools/Test-TriOS.ps1 -DistDirectory dist
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -210,5 +239,7 @@ jobs:
           path: |
             dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-windows.zip
             dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-linux.zip
+            dist/GraphicsLib-${{ env.GRAPHICSLIB_VERSION }}-trios.zip
+            dist/graphicsLib.version
           if-no-files-found: error
           retention-days: 14
